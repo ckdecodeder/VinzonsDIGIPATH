@@ -134,6 +134,7 @@ const DocumentList = ({
   const [sortBy, setSortBy] = useState('dateReceived');
   const [sortAsc, setSortAsc] = useState(false);
   const [formData, setFormData] = useState(getInitialForm);
+  const selectedDocumentTypeId = documentTypes.some(type => type.id === formData.documentTypeId) ? formData.documentTypeId : '';
   const [attachmentFile, setAttachmentFile] = useState(null);
   const [formScannedFiles, setFormScannedFiles] = useState([]);
   const [downloadFormats, setDownloadFormats] = useState({});
@@ -555,6 +556,7 @@ const DocumentList = ({
       const isOfficeStaff = currentUser?.role === 'Office';
       const requiredFields = [
         { key: 'requestedMayorAction', label: 'Requested Mayor action', value: formData.requestedMayorAction, when: isOfficeStaff && !editDoc && formData.destinationOfficeId === mayorsOfficeId },
+        { key: 'documentTypeId', label: 'Document type', value: selectedDocumentTypeId, when: !isOfficeStaff },
         { key: 'subject', label: 'Document subject', value: formData.subject },
         {
           key: 'documentTypeOther',
@@ -1678,9 +1680,10 @@ const DocumentList = ({
                       <label htmlFor={`${formId}-type`} className="form-label">Document Type</label>
                       <select id={`${formId}-type`} aria-describedby={`${formId}-type-hint`}
                         className="form-select"
-                        value={formData.documentTypeId}
+                        required value={selectedDocumentTypeId}
                         onChange={e => setFormData({ ...formData, documentTypeId: e.target.value })}
                       >
+                        <option value="" disabled>Choose a document type</option>
                         {documentTypes.map(dt => (
                           <option key={dt.id} value={dt.id}>{dt.category}</option>
                         ))}

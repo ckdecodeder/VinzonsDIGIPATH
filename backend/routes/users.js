@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
-const { User, Office } = require('../models');
+const { User, Office, _sequelizeModels: { UserModel, LoginSessionModel } } = require('../models');
+const { withModelTransaction } = require('../utils/transactionContext');
 const { protect, allowRoles } = require('../middleware/auth');
 const { stripPassword } = require('../utils/sanitize');
 const { asyncHandler, requireFields, createLogEntry, generateId, normalizeText } = require('../utils/helpers');
@@ -32,6 +33,12 @@ const normalizeUserPayload = (body, { isUpdate = false } = {}) => {
 
 const updateOptions = { new: true, runValidators: true };
 
+const updateAccount = (id, payload) => withModelTransaction(UserModel, async transaction => {
+  const user = await User.findOneAndUpdate({ id }, payload, updateOptions);
+  if (user && payload.password) await LoginSessionModel.destroy({ where: { userId: id }, transaction });
+  return user;
+});
+
 router.use(protect);
 
 router.get('/', approvalRoles, asyncHandler(async (req, res) => {
@@ -62,8 +69,9 @@ router.put('/me/profile', asyncHandler(async (req, res) => {
     return res.status(409).json({ message: 'Username is already taken' });
   }
 
-  const user = await User.findOneAndUpdate({ id: req.user.id }, payload, updateOptions);
+  const user = await updateAccount(req.user.id, payload);
   if (!user) return res.status(404).json({ message: 'User not found' });
+  if (payload.password) revokeUserSession(user.id);
   await createLogEntry(req, 'profile_updated', `Updated profile: ${user.username}`, user.id);
   broadcastDataInvalidate(['users', 'logs']);
   res.json(stripPassword(user));
@@ -139,7 +147,7 @@ router.put('/:id', adminOnly, asyncHandler(async (req, res) => {
     }
   }
 
-  const user = await User.findOneAndUpdate({ id: req.params.id }, payload, updateOptions);
+  const user = await updateAccount(req.params.id, payload);
   if (!user) return res.status(404).json({ message: 'User not found' });
   revokeUserSession(user.id);
   await createLogEntry(req, 'user_updated', `Updated user account: ${user.username}`, user.id);

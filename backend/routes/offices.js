@@ -2,11 +2,13 @@ const express = require('express');
 const router = express.Router();
 const { Office, User, Document, Transmission, Device } = require('../models');
 const { protect, allowRoles } = require('../middleware/auth');
-const { asyncHandler, requireFields, createLogEntry, generateId } = require('../utils/helpers');
-const { broadcastDataInvalidate } = require('../utils/realtime');
+const { asyncHandler, requireFields, createLogEntry, createHttpError, generateId } = require('../utils/helpers');
+const { directoryMutation } = require('../utils/directoryChanges');
+const { officeDocumentFilter } = require('../utils/officeAssignments');
 
 const adminOnly = allowRoles('Admin');
 const updateOptions = { new: true, runValidators: true };
+const mutation = work => directoryMutation(Office, 'offices', work);
 
 router.use(protect);
 
@@ -15,56 +17,36 @@ router.get('/', asyncHandler(async (req, res) => {
   res.json(offices);
 }));
 
-router.post('/', adminOnly, asyncHandler(async (req, res) => {
+router.post('/', adminOnly, mutation(async req => {
   requireFields(req.body, ['name']);
   const office = new Office({ ...req.body, id: req.body.id || generateId('OFF') });
   await office.save();
   await createLogEntry(req, 'office_created', `Created office: ${office.name}`, office.id);
-  broadcastDataInvalidate(['offices', 'logs']);
-  res.json(office);
+  return office;
 }));
 
-router.put('/:id', adminOnly, asyncHandler(async (req, res) => {
+router.put('/:id', adminOnly, mutation(async req => {
   const office = await Office.findOneAndUpdate({ id: req.params.id }, req.body, updateOptions);
-  if (!office) return res.status(404).json({ message: 'Office not found' });
+  if (!office) throw createHttpError('Office not found', 404);
   await createLogEntry(req, 'office_updated', `Updated office: ${office.name}`, office.id);
-  broadcastDataInvalidate(['offices', 'logs']);
-  res.json(office);
+  return office;
 }));
 
-router.delete('/:id', adminOnly, asyncHandler(async (req, res) => {
-  const office = await Office.findOne({ id: req.params.id }).lean();
-  if (!office) return res.status(404).json({ message: 'Office not found' });
+router.delete('/:id', adminOnly, mutation(async (req, transaction) => {
+  const office = await Office.findOne({ id: req.params.id }).forUpdate().lean();
+  if (!office) throw createHttpError('Office not found', 404);
 
-  const [userCount, documentCount, transmissionCount, deviceCount] = await Promise.all([
-    User.countDocuments({ officeId: req.params.id }),
-    Document.countDocuments({
-      $or: [
-        { originOfficeId: req.params.id },
-        { currentOfficeId: req.params.id },
-        { destinationOfficeId: req.params.id },
-        { lastDetectedOfficeId: req.params.id },
-      ],
-    }),
-    Transmission.countDocuments({
-      $or: [
-        { fromOfficeId: req.params.id },
-        { toOfficeId: req.params.id },
-      ],
-    }),
-    Device.countDocuments({ assignedTo: req.params.id }),
-  ]);
-
-  if (userCount || documentCount || transmissionCount || deviceCount) {
-    return res.status(409).json({
-      message: 'This office is still used by users, documents, transmissions, or devices. Reassign those records before deleting it.',
-    });
+  const inUse = await User.countDocuments({ officeId: office.id })
+    || await Document._Model.count({ where: officeDocumentFilter(Document._Model, office.id), transaction })
+    || await Transmission.countDocuments({ $or: [{ fromOfficeId: office.id }, { toOfficeId: office.id }] })
+    || await Device.countDocuments({ assignedTo: office.id });
+  if (inUse) {
+    throw createHttpError('This office is still used by users, documents, transmissions, or devices. Reassign those records before deleting it.', 409);
   }
 
   await Office.findOneAndDelete({ id: req.params.id });
   await createLogEntry(req, 'office_deleted', `Deleted office: ${office.name}`, req.params.id);
-  broadcastDataInvalidate(['offices', 'logs']);
-  res.json({ success: true });
+  return { success: true };
 }));
 
 module.exports = router;

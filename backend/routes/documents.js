@@ -23,7 +23,7 @@ const { broadcastDataInvalidate } = require('../utils/realtime');
 const { getScopedDocumentQueryWithTransmissions, getScopedDocumentReadQuery } = require('../utils/documentScope');
 const { persistAttachments, getScannerPages, maxAttachmentsPerDocument } = require('../utils/attachments');
 const { validateSmsPreferences } = require('../utils/sms');
-const { parsePagination, contains, andFilters, documentSummaryAttributes } = require('../utils/listing');
+const { parsePagination, contains, andFilters, readCollectionBatch, documentSummaryAttributes } = require('../utils/listing');
 const {
   buildInitialOfficeRoute,
   destinationReceiptProblem,
@@ -579,6 +579,10 @@ router.get('/', allRoles, asyncHandler(async (req, res) => {
   if (validDate(req.query.dateReceived)) filters.dateReceived = municipalTimestampRange(req.query.dateReceived, req.query.dateReceived);
   if (req.query.search) filters.$or = ['subject', 'trackingNumber', 'senderName', 'originOfficeOther', 'destinationOfficeOther'].map((field) => ({ [field]: contains(req.query.search) }));
   const query = andFilters(getScopedDocumentReadQuery(req, Document._Model), filters);
+  if (req.query.mode === 'complete') {
+    const batch = await readCollectionBatch(Document, query, req.query, limit, documentSummaryAttributes);
+    return res.json({ ...batch, items: batch.items.map(doc => ({ ...doc, _summary: true })) });
+  }
   const [items, total] = await Promise.all([
     Document.find(query).withAttributes(documentSummaryAttributes).sort({ createdAt: 1, dateReceived: 1, id: 1 }).skip(offset).limit(limit).lean(),
     Document.countDocuments(query),

@@ -10,7 +10,7 @@ if (new URL(env.DATABASE_URL).pathname !== '/vinzons_digipath_perf_test_20261028
 Object.assign(process.env, env);
 const { _sequelizeModels, Document } = require('../backend/models');
 const { sequelize } = require('../backend/config/db');
-const { createToken } = require('../backend/middleware/auth');
+const { issueSession } = require('../backend/middleware/auth');
 const { getScopedDocumentQuery } = require('../backend/utils/documentScope');
 
 async function main() {
@@ -26,7 +26,7 @@ async function main() {
     const roles = await Promise.all(['Admin', 'Mayor', 'Receptionist', 'Office'].map(async (role) => {
       const user = users.find((row) => row.role === role);
       assert.ok(user, `Missing ${role} test account`);
-      const token = createToken(user);
+      const token = await issueSession(user);
       const pages = [];
       let total;
       const ids = [];
@@ -75,7 +75,7 @@ async function main() {
     }
     const coverId = `PERF-COVER-${crypto.randomUUID()}`;
     const admin = users.find((user) => user.role === 'Admin');
-    const token = createToken(admin);
+    const token = await issueSession(admin);
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
     let savedCover;
     let persistedCover;

@@ -28,4 +28,14 @@ function municipalTimestampRange(from, to) {
   return range;
 }
 
-module.exports = { manilaDate, validDate, dateRangeError, municipalTimestampRange };
+// The indexed text range covers calendar days and canonical UTC instants.
+// Other historical formats still need the same calendar conversion as the UI.
+function reportDateCandidates(field, from, to) {
+  if (!from && !to) return {};
+  return { $or: [
+    { [field]: municipalTimestampRange(from, to) },
+    { [field]: /^(?![0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z)?$)/ },
+  ] };
+}
+
+module.exports = { manilaDate, validDate, dateRangeError, municipalTimestampRange, reportDateCandidates };

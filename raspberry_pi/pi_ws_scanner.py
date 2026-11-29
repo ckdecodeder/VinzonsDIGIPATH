@@ -3045,10 +3045,7 @@ def _run_motor_test_command(cmd_id: str, payload: dict | None = None):
                 "Mechanism disabled — set DIGIPATH_MECH_ENABLED=1",
             )
             return
-        try:
-            update_command_status(cmd_id, "Executing")
-        except Exception as err:
-            print(f"[PiWS] MOTOR_TEST {cmd_id}: could not report Executing ({err}) — running test anyway")
+        update_command_status(cmd_id, "Executing")
         ok = mech.startup_self_test()
         _send_presence_now("motor_test")
         if ok:

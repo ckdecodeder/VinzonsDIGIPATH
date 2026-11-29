@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { Notification } = require('../models');
+const { Op, literal } = require('sequelize');
 const { protect, allowRoles } = require('../middleware/auth');
 const { asyncHandler, createLogEntry } = require('../utils/helpers');
 const { broadcastDataInvalidate } = require('../utils/realtime');
@@ -60,13 +61,19 @@ router.put('/notifications/:id/read', allRoles, asyncHandler(async (req, res) =>
 }));
 
 router.put('/notifications/read-all', allRoles, asyncHandler(async (req, res) => {
-  const result = await Notification.updateMany(
-    getNotificationVisibilityQuery(req),
-    { $addToSet: { readBy: req.user.id } },
-  );
+  const model = Notification._Model;
+  const reader = model.sequelize.escape(JSON.stringify([req.user.id])) + '::jsonb';
+  const readers = 'COALESCE("readBy", \'[]\'::jsonb)';
+  // PostgreSQL rechecks each row after a concurrent update before appending.
+  const [modifiedCount] = await model.update({ readBy: literal(`${readers} || ${reader}`) }, {
+    where: { [Op.and]: [
+      Notification._buildWhere(getNotificationVisibilityQuery(req)),
+      literal(`NOT (${readers} @> ${reader})`),
+    ] },
+  });
 
   broadcastDataInvalidate(['notifications']);
-  res.json({ success: true, modifiedCount: result.modifiedCount || 0 });
+  res.json({ success: true, modifiedCount });
 }));
 
 router.delete('/notifications/:id', adminOnly, asyncHandler(async (req, res) => {

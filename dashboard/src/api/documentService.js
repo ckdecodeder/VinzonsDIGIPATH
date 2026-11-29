@@ -1,7 +1,7 @@
 import { bootstrapApiBase, recoverApiConnection } from './apiBase';
 import { requestWithDeadline } from './httpClient.mjs';
 import { createCollectionLoader, sectionsForPage } from './collectionLoader.mjs';
-import { collectPages } from './pagination.mjs';
+import { collectPages, collectBatches, orderBatches } from './pagination.mjs';
 
 const STORAGE_KEYS = {
   currentUser: 'dp_currentUser',
@@ -78,6 +78,7 @@ const clearAuthSession = () => {
 
 const notifyAuthExpired = () => {
   clearAuthSession();
+  appDataService.clear();
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('dp_auth_expired'));
   }
@@ -116,7 +117,7 @@ const performRequest = async (path, options = {}, responseType = 'json') => {
         ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
     });
   } catch (error) {
-    if (error.status === 401 && error.data?.message && path !== '/auth/login') notifyAuthExpired();
+    if (error.status === 401 && token && token === getAuthToken() && path !== '/auth/login') notifyAuthExpired();
     if (['NETWORK_ERROR', 'TIMEOUT', 'INVALID_RESPONSE'].includes(error.code)) recoverApiConnection();
     throw error;
   }
@@ -177,8 +178,9 @@ export const documentService = {
   },
 
   // Complete metadata, never a silently truncated first page. Media is detail-only.
-  getAll(options = {}) {
-    return collectPages((params, requestOptions) => this.getPage(params, requestOptions), options);
+  async getAll(options = {}) {
+    const documents = await collectBatches((params, requestOptions) => this.getPage(params, requestOptions), options);
+    return orderBatches(documents, ['createdAt', 'dateReceived']);
   },
 
   getById(id, options = {}) {
@@ -255,7 +257,10 @@ export const archiveService = archives;
 export const logService = {
   ...logs,
   getPage(params = {}, options = {}) { return apiRequest(`/logs${buildQuery(params)}`, options); },
-  getAll(options = {}) { return collectPages((params, requestOptions) => this.getPage(params, requestOptions), options); },
+  async getAll(options = {}) {
+    const logs = await collectBatches((params, requestOptions) => this.getPage(params, requestOptions), options);
+    return orderBatches(logs, ['timestamp'], true);
+  },
 };
 export const officeService = offices;
 export const userService = {
@@ -421,14 +426,19 @@ export const authService = {
   },
 
   async logout() {
+    let confirmed = true;
     try {
       await apiRequest('/auth/logout', { method: 'POST' });
-    } catch {
-      // Still clear the local session even if the audit log request fails.
+    } catch (error) {
+      confirmed = error.status === 401;
     }
     clearAuthSession();
     appDataService.clear();
+    return confirmed;
   },
+
+  verifySession() { return apiRequest('/auth/me'); },
+  endLocalSession: notifyAuthExpired,
 
   async getCurrentUser() {
     return getCurrentUser();

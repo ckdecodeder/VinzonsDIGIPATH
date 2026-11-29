@@ -14,10 +14,31 @@ const parsePagination = (query = {}) => {
 };
 const contains = (value) => ({ $iLike: `%${String(value).trim().replace(/[\\%_]/g, '\\$&')}%` });
 const andFilters = (...filters) => ({ $and: filters.filter((filter) => Object.keys(filter).length) });
+
+// IDs are immutable, including on legacy records with missing or editable dates.
+async function readCollectionBatch(model, query, { after, through }, limit, attributes) {
+  for (const key of [after, through]) {
+    if (key !== undefined && (typeof key !== 'string' || !key.length || key.length > 255 || key.includes('\0'))) {
+      throw Object.assign(new Error('Invalid continuation key'), { status: 400 });
+    }
+  }
+  if ((after === undefined) !== (through === undefined)) {
+    throw Object.assign(new Error('Both continuation keys are required'), { status: 400 });
+  }
+  const lastId = through ?? (await model.findOne(query).select('id').sort({ id: -1 }).lean())?.id;
+  if (lastId === undefined) return { items: [], through: null, nextAfter: null };
+  const bounds = { $lte: lastId };
+  if (after !== undefined) bounds.$gt = after;
+  const batch = model.find(andFilters(query, { id: bounds })).sort({ id: 1 }).limit(limit + 1);
+  if (attributes) batch.withAttributes(attributes);
+  const rows = await batch.lean();
+  const items = rows.slice(0, limit);
+  return { items, through: lastId, nextAfter: rows.length > limit ? items.at(-1).id : null };
+}
 const documentSummaryAttributes = {
   exclude: ['scannedImageUrl', 'scannedFiles', 'scannedText', 'timeline'],
   include: [
     [Sequelize.literal('CASE WHEN jsonb_typeof("scannedFiles") = \'array\' AND jsonb_array_length("scannedFiles") > 0 THEN jsonb_array_length("scannedFiles") WHEN COALESCE("scannedImageUrl", \'\') <> \'\' THEN 1 ELSE 0 END'), 'attachmentCount'],
   ],
 };
-module.exports = { parsePagination, contains, andFilters, documentSummaryAttributes };
+module.exports = { parsePagination, contains, andFilters, readCollectionBatch, documentSummaryAttributes };

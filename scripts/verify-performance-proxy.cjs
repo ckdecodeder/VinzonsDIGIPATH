@@ -9,7 +9,7 @@ if (new URL(env.DATABASE_URL).pathname !== '/vinzons_digipath_perf_test_20261028
 Object.assign(process.env, env);
 const { _sequelizeModels } = require('../backend/models');
 const { sequelize } = require('../backend/config/db');
-const { createToken } = require('../backend/middleware/auth');
+const { issueSession } = require('../backend/middleware/auth');
 const WebSocket = require('../backend/node_modules/ws');
 
 async function main() {
@@ -23,7 +23,7 @@ async function main() {
     assert.equal(attachment.status, 200);
     assert.equal(crypto.createHash('sha256').update(Buffer.from(await attachment.arrayBuffer())).digest('hex'), sample.sha256);
     const user = await _sequelizeModels.UserModel.findOne({ where: { role: 'Admin' }, attributes: { exclude: ['password'] }, raw: true });
-    const token = createToken(user);
+    const token = await issueSession(user);
     await new Promise((resolve, reject) => {
       const ws = new WebSocket('ws://127.0.0.1:5174/ws');
       let settled = false;

@@ -37,6 +37,24 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-11-28] - Execute approved local defense repairs
+
+- FIX / LOCAL, completed November 30 on main at eda1609. Implemented the ten findings in the [defense repair plan and verification record](docs/FINAL_DEFENSE_REPAIR_PLAN_2026-11-28.md). Changes cover motor command confirmation (source review only), public tracking, persisted per-login sessions, directory transactions and references, notification concurrency, stable collection reads and Word query volume. Final review corrected secondary-date ordering and database ID ties.
+- Validation: selected backend 88 passed; focused directory, session, data and realtime checks also passed. Dashboard 122 passed and production build succeeded. Five startup checks passed in isolation after a combined-run readiness timeout. Edge rehearsal passed against fictional data. Temporary cluster stopped. SMS and hardware tests excluded.
+- No live configuration, data or deployment change. No commit or push. No production backup was needed or taken. Roll back matching source batches together; retain public redaction and invalidate old credentials before reverting session enforcement. Any release still requires an explicit decision and verification on the presentation installation.
+
+## [2026-11-28] - Narrow defense rehearsal to software
+
+- DOCS / LOCAL on main at eda1609. Revised the defense repair plan to exclude SMS work and all simulated and physical hardware tests. Motor-command repair remains proposed with source review only. Checked the revised schedule and acceptance criteria. No implementation, tests, publication, deployment or data changes. Restore the prior plan wording to reverse this documentation update. Local implementation awaits approval.
+
+## [2026-11-28] - Proposed defense repair plan
+
+- DOCS / LOCAL on main at eda1609. [Repair plan](docs/FINAL_DEFENSE_REPAIR_PLAN_2026-11-28.md) maps all ten audit findings to owners, dependencies, acceptance tests and recovery steps. Three agents performed read-only planning reviews. Application work is PLANNED and awaits user approval. No implementation, test run, data/configuration change, publication or deployment. Roll back by removing this plan and entry.
+
+## [2026-11-28] - Final defense system audit
+
+- AUDIT / LOCAL on main at eda1609. [Detailed report](docs/FINAL_DEFENSE_SYSTEM_AUDIT_2026-11-28.md) records ten source findings, recommended fixes and a December 2 rehearsal. Dashboard 123/123, backend 113/113 on a disposable PostgreSQL cluster, startup and packaging 8/8 on rerun, and dashboard production build passed. Temporary cluster stopped. No application, municipal data, configuration, branch, commit, push or deployment change. For rollback remove the audit document and this entry. Findings are open; physical, browser, handset and deployment acceptance remain pending.
+
 ## [2026-11-27] - Mark urgent documents beside the subject
 
 - FIX / LOCAL on main at 508d4cb. DocumentList.jsx and index.css place a red exclamation mark labeled Urgent before the subject, with the same space reserved on ordinary rows. Tracking numbers align under subjects. All 123 dashboard tests and the production build passed. Browser verification pending. No deployment or data change. Revert the document cell markup and corresponding grid styles together for rollback.

@@ -1,4 +1,5 @@
 import { getApiBase, getResolvedWsUrl, bootstrapApiBase, recoverApiConnection } from '../api/apiBase';
+import { authService } from '../api/documentService';
 
 const getAuthToken = () => {
   if (typeof sessionStorage !== 'undefined') {
@@ -159,7 +160,6 @@ export class RealtimeClient {
 
       if (message.type === 'auth:error') {
         this.emit('connection:error', message);
-        ws.close();
         return;
       }
 
@@ -172,12 +172,16 @@ export class RealtimeClient {
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = async (event) => {
       this.connected = false;
       this.authenticated = false;
       this.ws = null;
       if (!this.closing) {
         this.emit('connection:close');
+        if (event.code === 4401 && token === getAuthToken()) {
+          try { await authService.verifySession(); }
+          catch (error) { if (error.status === 401) return; }
+        }
         this.scheduleReconnect();
       }
     };

@@ -12,6 +12,40 @@ export async function collectPages(fetchPage, options = {}) {
   }
   return [...new Map(items.map((item) => [item.id, item])).values()];
 }
+export async function collectBatches(fetchPage, options = {}) {
+  const items = [];
+  const cursors = new Set();
+  let after, through;
+  for (let page = 0; page < 10000; page++) {
+    options.signal?.throwIfAborted();
+    const batch = await fetchPage({ mode: 'complete', limit: 100, after, through }, options);
+    if (!Array.isArray(batch?.items) || batch.items.length > 100 ||
+        (through !== undefined && through !== batch.through)) throw new Error('Invalid collection response');
+    items.push(...batch.items);
+    if (batch.nextAfter === null) return items;
+    if (typeof batch.through !== 'string' || typeof batch.nextAfter !== 'string' || !batch.nextAfter || cursors.has(batch.nextAfter) ||
+        batch.nextAfter !== batch.items.at(-1)?.id) throw new Error('Invalid collection continuation');
+    cursors.add(batch.nextAfter);
+    through = batch.through;
+    after = batch.nextAfter;
+  }
+  throw new Error('Dataset is too large. Use filtered reports or paginated browsing.');
+}
+// Batches arrive in database ID order. Stable sort preserves its collation on ties.
+export function orderBatches(items, fields, descending = false) {
+  if (descending) items.reverse();
+  return items.sort((a, b) => {
+    for (const field of fields) {
+      const x = a[field] ?? null;
+      const y = b[field] ?? null;
+      if (x === y) continue;
+      const order = x === null || (y !== null && x > y) ? 1 : -1;
+      return descending ? -order : order;
+    }
+    return 0;
+  });
+}
+
 export function toDocumentSummary(document) {
   const { scannedImageUrl, scannedFiles, scannedText, timeline, ...metadata } = document;
   return { ...metadata, attachmentCount: scannedFiles?.length || (scannedImageUrl ? 1 : document.attachmentCount || 0), _summary: true };

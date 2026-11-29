@@ -41,6 +41,12 @@ const UserModel = sequelize
     }, { tableName: 'users', timestamps: false })
   : null;
 
+const LoginSessionModel = sequelize ? sequelize.define('LoginSession', {
+  id: { type: DataTypes.UUID, primaryKey: true },
+  userId: { type: DataTypes.STRING, allowNull: false, references: { model: UserModel, key: 'id' }, onDelete: 'CASCADE' },
+  expiresAt: { type: DataTypes.DATE, allowNull: false },
+}, { tableName: 'login_sessions', timestamps: false, indexes: [{ fields: ['userId'] }, { fields: ['expiresAt'] }] }) : null;
+
 const DocumentTypeModel = sequelize
   ? sequelize.define('DocumentType', {
       id:                    { type: DataTypes.STRING, primaryKey: true },
@@ -238,6 +244,9 @@ const SmsNotificationModel = sequelize ? sequelize.define('SmsNotification', {
 }, { tableName: 'sender_sms_outbox', timestamps: false,
   indexes: [{ fields: ['documentId', 'createdAt'] }, { fields: ['status', 'createdAt'] }, { fields: ['lastAttemptAt'] }, { fields: ['nextPollAt'] }] }) : null;
 
+if (OfficeModel) require('../utils/officeAssignments').installOfficeAssignmentLocks({
+  OfficeModel, UserModel, DeviceModel, DocumentModel, TransmissionModel,
+});
 if (DocumentModel) require('../utils/sms').installSmsDocumentHooks({ DocumentModel, SmsNotificationModel,
   ready: () => require('../services/httpSms').getSmsConfig().ready });
 const smsService = require('../services/smsOutbox').createSmsOutboxService({ DocumentModel, SmsNotificationModel,
@@ -361,6 +370,7 @@ module.exports = {
   _sequelizeModels: {
     OfficeModel,
     UserModel,
+    LoginSessionModel,
     DocumentTypeModel,
     DocumentModel,
     TransmissionModel,

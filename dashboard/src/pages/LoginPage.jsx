@@ -1,6 +1,6 @@
 import { focusFormError } from '../utils/formAccessibility';
 import React, { useId, useEffect, useState } from 'react';
-import { AlertCircle, ArrowRight, CheckCircle2, Clock, Eye, EyeOff, FileText, Flag, Loader2, LogIn, MapPin, RefreshCw, Search, X } from 'lucide-react';
+import { AlertCircle, ArrowRight, CheckCircle2, Clock, Eye, EyeOff, Loader2, LogIn, MapPin, RefreshCw, Search, X } from 'lucide-react';
 import { authService, trackingService } from '../api/documentService';
 import { watchTrackingNumber } from '../utils/publicTracking';
 import { formatPhilippinesDateTime, formatPhilippinesDateParts } from '../utils/philippinesDateTime';
@@ -253,33 +253,23 @@ const LoginPage = ({ onLogin, systemMessage = '' }) => {
                       className="login-tracking-refresh"
                       onClick={() => setRefresh(value => value + 1)}
                       disabled={isTracking}
+                      aria-label="Refresh tracking details"
                       title="Refresh tracking details"
                     >
                       {isTracking ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
                     </button>
                   </div>
-                  <p>{trackingResult.subject}</p>
-
                   <div className="login-tracking-meta">
-                    <span><FileText size={12} />{trackingResult.documentType}</span>
-                    <span><Flag size={12} />{trackingResult.priorityLevel}</span>
                     <span><Clock size={12} />Received {trackingResult.dateReceived || 'not recorded'}</span>
                   </div>
 
                   <p>Recorded holder · <strong>{trackingResult.currentOffice || 'Not recorded'}</strong></p>
                   {renderTrackingRoute(trackingResult)}
 
-                  {trackingResult.rejectionReason && (
-                    <div className="login-tracking-message danger">
-                      <AlertCircle size={14} />
-                      {trackingResult.rejectionReason}
-                    </div>
-                  )}
-
                   {trackingResult.transmissions?.length > 1 && (
                     <div className="login-tracking-updates">
-                      {trackingResult.transmissions.slice(-3).map(item => (
-                        <div key={item.id} className="login-tracking-update">
+                      {trackingResult.transmissions.slice(-3).map((item, index) => (
+                        <div key={`${item.transmissionDate}-${index}`} className="login-tracking-update">
                           <MapPin size={12} />
                           <span>{item.fromOffice} to {item.toOffice}</span>
                           <strong>{item.status}</strong>

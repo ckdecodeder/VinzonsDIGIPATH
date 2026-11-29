@@ -1,4 +1,6 @@
-const { manilaDate, dateRangeError } = require('../utils/municipalDate');
+const { manilaDate, dateRangeError, reportDateCandidates } = require('../utils/municipalDate');
+const { literal } = require('sequelize');
+const { andFilters } = require('../utils/listing');
 const express = require('express');
 const router = express.Router();
 const path = require('path');
@@ -18,7 +20,6 @@ const {
 const {
   getScopedDocumentQueryWithTransmissions,
   getScopedTransmissionQuery,
-  isGlobalDocumentViewer,
 } = require('../utils/documentScope');
 
 const reportTemplatePath = process.env.REPORT_TEMPLATE_PATH || path.join(__dirname, '..', 'templates', 'Vinzons_Report_Template.docx');
@@ -102,45 +103,50 @@ const percentText = (value, total) => {
   return `${Math.round((value / total) * 100)}%`;
 };
 
-// Shared helpers from document scoping (copied for report scoping)
-const getUserOfficeId = (req) => req.user?.officeId;
-
 const buildReportData = async (req, category, dateFrom, dateTo) => {
-  if (!reportCategories[category]) {
+  if (!Object.hasOwn(reportCategories, category)) {
     throw createHttpError(`Unknown report category: ${category}`, 400);
   }
   if (category === 'activity' && !isApprovalRole(req)) {
     throw createHttpError('Activity reports are available to Admin and Mayor users only', 403);
   }
 
-  const [
-    documents,
-    transmissions,
-    archives,
-    offices,
-    users,
-    documentTypes,
-    logs,
-  ] = await Promise.all([
-    Document.find(await getScopedDocumentQueryWithTransmissions(req)).select('-scannedImageUrl -scannedFiles -scannedText -timeline').sort({ createdAt: -1, dateReceived: -1, _id: -1 }).lean(),
-    Transmission.find(getScopedTransmissionQuery(req)).sort({ createdAt: -1, transmissionDate: -1, _id: -1 }).lean(),
-    Archive.find().sort({ createdAt: -1, date: -1, _id: -1 }).lean(),
-    Office.find().sort({ id: 1 }).lean(),
-    User.find().sort({ lname: 1, fname: 1 }).lean(),
-    DocumentType.find().sort({ id: 1 }).lean(),
-    category === 'activity' ? Log.find(await getScopedLogQuery(req)).sort({ timestamp: -1, _id: -1 }).lean() : [],
+  const scope = await getScopedDocumentQueryWithTransmissions(req);
+  const model = Document._Model;
+  // An archive can fall in range even when its visible document was registered years earlier.
+  const visibleIds = model.sequelize.getQueryInterface().queryGenerator.selectQuery(model.getTableName(), {
+    attributes: ['id'], where: Document._buildWhere(scope),
+  }, model).replace(/;$/, '');
+  const range = field => reportDateCandidates(field, dateFrom, dateTo);
+  const [documents, transmissions, archives, logs] = await Promise.all([
+    Document.find(andFilters(scope, range('dateReceived')))
+      .select(category === 'documents' ? 'id status documentDirection dateReceived trackingNumber subject documentTypeId documentTypeOther priorityLevel' : 'id status documentDirection dateReceived')
+      .sort({ createdAt: -1, dateReceived: -1, id: -1 }).lean(),
+    Transmission.find(andFilters(getScopedTransmissionQuery(req), range('transmissionDate')))
+      .select('id documentId transmissionDate receivedAt receivedBy sentBy fromOfficeId toOfficeId')
+      .sort({ createdAt: -1, transmissionDate: -1, id: -1 }).lean(),
+    Archive.find(andFilters({ documentId: { $in: literal(`(${visibleIds})`) } }, range('date'))).select('date').lean(),
+    category === 'activity' ? Log.find(andFilters(await getScopedLogQuery(req), range('timestamp')))
+      .sort({ timestamp: -1, id: -1 }).lean() : [],
   ]);
-
-  const visibleDocumentIds = new Set(documents.map((doc) => doc.id));
-  const visibleArchives = archives.filter((archive) => visibleDocumentIds.has(archive.documentId));
   const filteredDocs = documents.filter((doc) => inReportRange(doc, 'dateReceived', dateFrom, dateTo));
   const filteredTransmissions = transmissions.filter((transmission) => inReportRange(transmission, 'transmissionDate', dateFrom, dateTo));
-  const filteredArchives = visibleArchives.filter((archive) => inReportRange(archive, 'date', dateFrom, dateTo));
+  const filteredArchives = archives.filter((archive) => inReportRange(archive, 'date', dateFrom, dateTo));
   const filteredLogs = logs.filter((log) => inReportRange(log, 'timestamp', dateFrom, dateTo));
+  const lookup = (collection, ids, fields, visibility = {}) => {
+    const wanted = [...new Set(ids.filter(Boolean))];
+    return wanted.length ? collection.find(andFilters(visibility, { id: { $in: wanted } })).select(fields).sort({ id: 1 }).lean() : [];
+  };
+  const [offices, users, documentTypes, linkedDocs] = await Promise.all([
+    ['transmissions', 'offices'].includes(category) ? lookup(Office, filteredTransmissions.flatMap(t => [t.fromOfficeId, t.toOfficeId]), 'id name') : [],
+    lookup(User, category === 'activity' ? filteredLogs.map(l => l.userId) : category === 'transmissions' ? filteredTransmissions.map(t => t.sentBy) : [], 'id fname mname lname username role'),
+    category === 'documents' ? lookup(DocumentType, filteredDocs.map(d => d.documentTypeId), 'id category') : [],
+    category === 'transmissions' ? lookup(Document, filteredTransmissions.map(t => t.documentId), 'id subject trackingNumber', scope) : [],
+  ]);
   const officeMap = getOfficeMap(offices);
   const userMap = getUserMap(users);
   const documentTypeMap = getDocumentTypeMap(documentTypes);
-  const docMap = documents.reduce((map, doc) => {
+  const docMap = linkedDocs.reduce((map, doc) => {
     map[doc.id] = doc;
     return map;
   }, {});

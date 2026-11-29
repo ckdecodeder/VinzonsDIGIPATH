@@ -176,11 +176,13 @@ const ReceptionistDashboard = ({
     reader.readAsDataURL(file);
   });
 
+  const selectedDocumentTypeId = documentTypes.some(type => type.id === receiveForm.documentTypeId) ? receiveForm.documentTypeId : '';
   const handleReceive = (e) => {
     e.preventDefault();
     const form = e.currentTarget;
     return receiveSubmitGate.current(async () => {
       const validation = validateRequiredFields([
+        { key: 'documentTypeId', label: 'Document type', value: selectedDocumentTypeId },
         { key: 'subject', label: 'Document subject', value: receiveForm.subject },
         { key: 'senderName', label: 'Sender name', value: receiveForm.senderName },
         {
@@ -548,8 +550,9 @@ const ReceptionistDashboard = ({
                 <div className="form-grid">
                   <div className="form-group">
                     <label htmlFor={`${formId}-type`} className="form-label">Document Type</label>
-                    <select id={`${formId}-type`} aria-describedby={`${formId}-type-hint`} className="form-select" value={receiveForm.documentTypeId}
+                    <select id={`${formId}-type`} aria-describedby={`${formId}-type-hint`} className="form-select" required value={selectedDocumentTypeId}
                       onChange={e => setReceiveForm({ ...receiveForm, documentTypeId: e.target.value })}>
+                      <option value="" disabled>Choose a document type</option>
                       {documentTypes.map(dt => <option key={dt.id} value={dt.id}>{dt.category}</option>)}
                     </select>
                     <p id={`${formId}-type-hint`} className="field-hint">Classifies the record for filters, reports, and workflow review.</p>
@@ -617,7 +620,7 @@ const ReceptionistDashboard = ({
                     {receiveFormErrors.senderName && (
                       <p id={`${formId}-sender-name-error`} className="form-field-error">{receiveFormErrors.senderName}</p>
                     )}
-                    <p id={`${formId}-sender-name-hint`} className="field-hint">Identifies who submitted the document and appears in tracking details.</p>
+                    <p id={`${formId}-sender-name-hint`} className="field-hint">Identifies the sender in the staff record.</p>
                   </div>
                   <div className="form-group">
                     <label htmlFor={`${formId}-contact`} className="form-label"><Phone size={12} style={{ marginRight: '0.25rem' }} />Contact Number (Optional)</label>

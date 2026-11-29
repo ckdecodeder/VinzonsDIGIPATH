@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { Log, User } = require('../models');
-const { parsePagination, contains, andFilters } = require('../utils/listing');
+const { parsePagination, contains, andFilters, readCollectionBatch } = require('../utils/listing');
 const { protect, allowRoles } = require('../middleware/auth');
 const { asyncHandler, requireFields, generateId } = require('../utils/helpers');
 const { getScopedLogQuery } = require('../utils/logScope');
@@ -32,6 +32,9 @@ router.get('/', allRoles, asyncHandler(async (req, res) => {
     if (req.query.searchActions) filter.$or.push({ action: { $in: String(req.query.searchActions).split(',').slice(0, 100) } });
   }
   const query = andFilters(scope, filter);
+  if (req.query.mode === 'complete') {
+    return res.json(await readCollectionBatch(Log, query, req.query, limit));
+  }
   const [items, total] = await Promise.all([
     Log.find(query).sort({ timestamp: -1, id: -1 }).skip(offset).limit(limit).lean(),
     Log.countDocuments(query),

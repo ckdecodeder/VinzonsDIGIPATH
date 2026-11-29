@@ -397,8 +397,9 @@ function App() {
     });
     if (!confirmed) return;
 
-    await authService.logout();
+    const confirmedByServer = await authService.logout();
     localStorage.removeItem(PAGE_STORAGE_KEY);
+    setDataError(confirmedByServer ? '' : 'Signed out on this device. The server could not confirm logout for other tabs using this login.');
     setCurrentUser(null);
     setCurrentPage('dashboard');
     setHasLoadedData(false);
@@ -412,6 +413,11 @@ function App() {
 
   const handleUpdateProfile = async (updates) => {
     const savedUser = await runMutation(() => userService.updateProfile(updates));
+    if (updates.password) {
+      authService.endLocalSession();
+      setDataError('Password changed. Please sign in again.');
+      return savedUser;
+    }
     upsertUser(savedUser);
     setCurrentUser(savedUser);
     showActionToast('updated');

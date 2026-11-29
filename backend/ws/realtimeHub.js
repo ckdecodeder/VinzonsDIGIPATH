@@ -1,9 +1,7 @@
 const { WebSocketServer } = require('ws');
-const jwt = require('jsonwebtoken');
+const { verifyToken, resolveSessionUser } = require('../middleware/auth');
 const { URL } = require('url');
 const { getDeviceApiKey } = require('../utils/bridge');
-
-const getJwtSecret = () => process.env.JWT_SECRET || 'dev-only-change-this-secret';
 
 const getStreamMinIntervalMs = () => {
   const configured = Number(process.env.REALTIME_STREAM_MIN_INTERVAL_MS);
@@ -57,7 +55,7 @@ const sendRaw = (ws, raw) => {
 };
 
 class RealtimeHub {
-  constructor({ resolveUser = async (id) => require('../models').User.findOne({ id }).lean() } = {}) {
+  constructor({ resolveUser = resolveSessionUser } = {}) {
     this.resolveUser = resolveUser;
     this.userClients = new Set();
     this.userClientsById = new Map();
@@ -107,7 +105,7 @@ class RealtimeHub {
         ws.subscriptions = new Set();
         ws.auth = null;
         ws.pendingAuthTimer = setTimeout(() => {
-          if (!ws.auth) {
+          if (!ws.auth || ws.auth.kind === 'pending') {
             sendJson(ws, { type: 'auth:error', message: 'Authentication timeout' });
             ws.close(4401, 'Authentication timeout');
           }
@@ -318,8 +316,10 @@ class RealtimeHub {
     ws.close(4401, 'Session expired or account changed');
   }
 
-  revokeUser(userId) {
-    for (const ws of [...(this.userClientsById.get(userId) || [])]) this.revokeSocket(ws);
+  revokeUser(userId, sessionId) {
+    for (const ws of [...(this.userClientsById.get(userId) || [])]) {
+      if (!sessionId || ws.auth.sessionId === sessionId) this.revokeSocket(ws);
+    }
   }
 
   async revalidateUsers() {
@@ -327,9 +327,15 @@ class RealtimeHub {
     this.revalidating = true;
     try {
       for (const [id, sockets] of this.userClientsById) {
-        let user;
-        try { user = await this.resolveUser(id); } catch { for (const ws of [...sockets]) this.revokeSocket(ws); continue; }
         for (const ws of [...sockets]) {
+          const auth = ws.auth;
+          if (auth?.kind !== 'user') continue;
+          let user;
+          try { user = await this.resolveUser(id, auth.sessionId); } catch {
+            if (ws.auth === auth) { this.untrackUserClient(ws); ws.auth = null; ws.close(1013, 'Session service unavailable'); }
+            continue;
+          }
+          if (ws.auth !== auth) continue;
           if (!user || !this.isUserLive(ws) || user.role !== ws.auth.role || user.officeId !== ws.auth.officeId) this.revokeSocket(ws);
         }
       }
@@ -344,15 +350,27 @@ class RealtimeHub {
     }
 
     try {
-      const decoded = jwt.verify(token, getJwtSecret());
+      const decoded = verifyToken(token);
       const attempt = ws.authAttempt = (ws.authAttempt || 0) + 1;
-      const user = await this.resolveUser(decoded.id);
+      // Logout must also close a socket whose session lookup is still in flight.
+      this.untrackUserClient(ws);
+      ws.auth = { kind: 'pending', userId: decoded.id, sessionId: decoded.jti };
+      this.trackUserClient(ws);
+      let user;
+      try { user = await this.resolveUser(decoded.id, decoded.jti); } catch {
+        if (attempt !== ws.authAttempt || ws.readyState !== ws.OPEN) return;
+        this.untrackUserClient(ws);
+        ws.auth = null;
+        ws.close(1013, 'Session service unavailable');
+        return;
+      }
       if (attempt !== ws.authAttempt || ws.readyState !== ws.OPEN) return;
       if (!user || !Number.isFinite(decoded.exp) || decoded.exp * 1000 <= Date.now()) throw new Error('Invalid session');
       this.untrackUserClient(ws);
       ws.auth = {
         kind: 'user',
         userId: decoded.id,
+        sessionId: decoded.jti,
         role: user.role,
         officeId: user.officeId,
         expiresAt: decoded.exp * 1000,
@@ -656,7 +674,7 @@ class RealtimeHub {
     if (!clients?.size) return;
     const raw = JSON.stringify(payload);
     for (const client of clients) {
-      sendRaw(client, raw);
+      if (this.canViewScanner(client)) sendRaw(client, raw);
     }
   }
 

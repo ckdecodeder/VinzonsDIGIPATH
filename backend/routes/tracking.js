@@ -1,13 +1,55 @@
 const express = require('express');
 const router = express.Router();
-const { Document, DocumentType, Office, Transmission, Archive } = require('../models');
-const { asyncHandler, normalizeText, escapeRegExp } = require('../utils/helpers');
+const { Document, Office, Transmission } = require('../models');
+const { asyncHandler, normalizeText, escapeRegExp, normalizeWorkflowStatus } = require('../utils/helpers');
 const { trackingLimiter } = require('../utils/rateLimit');
 
-const getOfficeMap = (offices) => offices.reduce((map, office) => {
-  map[office.id] = office.name;
-  return map;
-}, {});
+const publicLabels = new Map(Object.entries({
+  document_created: 'Document registered',
+  document_updated: 'Document updated',
+  transmission_sent: 'Forwarded to another office',
+  transmission_received: 'Received at office',
+  document_completed: 'Document completed',
+  document_archived: 'Document archived',
+  mayor_approved: 'Approved by Mayor',
+  mayor_rejected: 'Returned for revision',
+}));
+
+function publicDate(value) {
+  if (!value) return null;
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+function publicRecord(doc, offices, transmissions) {
+  const names = new Map(offices.map(office => [office.id, office.name]));
+  const officeName = id => names.get(id) || 'Not recorded';
+  const timeline = (doc.timeline || []).filter(Boolean).map(event => ({
+    label: publicLabels.get(event.action) || 'Document update',
+    office: officeName(event.officeId),
+    timestamp: publicDate(event.timestamp),
+  }));
+  return {
+    trackingNumber: doc.trackingNumber,
+    status: normalizeWorkflowStatus(doc.status, 'Status unavailable'),
+    intakeStatus: ['Pending Review', 'Approved', 'Rejected', 'Returned to Sender'].includes(doc.intakeStatus)
+      ? doc.intakeStatus : doc.intakeStatus ? 'Status unavailable' : 'Approved',
+    dateReceived: publicDate(doc.dateReceived),
+    currentOffice: officeName(doc.currentOfficeId),
+    originOffice: officeName(doc.originOfficeId),
+    destinationOffice: officeName(doc.destinationOfficeId),
+    transmissions: transmissions.map(item => ({
+      fromOffice: officeName(item.fromOfficeId),
+      toOffice: officeName(item.toOfficeId),
+      transmissionDate: publicDate(item.transmissionDate),
+      receivedAt: publicDate(item.receivedAt),
+      status: item.receivedBy ? 'Received' : 'Pending receipt',
+    })),
+    timeline,
+    updatedAt: timeline.at(-1)?.timestamp || publicDate(doc.archivedAt || doc.completedAt || doc.lastRoutedAt || doc.dateReceived),
+  };
+}
 
 router.get('/public/track/:trackingNumber', trackingLimiter, asyncHandler(async (req, res) => {
   const trackingNumber = normalizeText(req.params.trackingNumber);
@@ -19,58 +61,13 @@ router.get('/public/track/:trackingNumber', trackingLimiter, asyncHandler(async 
     return res.status(404).json({ message: 'Tracking number not found' });
   }
 
-  const [documentType, offices, transmissions, archive] = await Promise.all([
-    DocumentType.findOne({ id: doc.documentTypeId }).lean(),
+  const [offices, transmissions] = await Promise.all([
     Office.find().lean(),
     Transmission.find({ documentId: doc.id }).sort({ transmissionDate: 1, id: 1 }).lean(),
-    Archive.findOne({ documentId: doc.id }).lean(),
   ]);
-
-  const officeMap = getOfficeMap(offices);
-  const officeName = (officeId, fallback = '') => fallback || officeMap[officeId] || officeId || 'Not recorded';
-  const publicTimeline = (doc.timeline || []).map((event) => ({
-    label: event.label,
-    office: officeName(event.officeId),
-    details: event.details,
-    timestamp: event.timestamp,
-  }));
-  const documentTypeLabel = documentType?.category === 'Others' && doc.documentTypeOther
-    ? doc.documentTypeOther
-    : documentType?.category || doc.documentTypeOther || 'Not recorded';
-
-  res.json({
-    trackingNumber: doc.trackingNumber,
-    subject: doc.subject,
-    documentDirection: doc.documentDirection,
-    documentType: documentTypeLabel,
-    status: doc.status,
-    intakeStatus: doc.intakeStatus || 'Approved',
-    rejectionReason: doc.rejectionReason || '',
-    priorityLevel: doc.priorityLevel || 'normal',
-    dateReceived: doc.dateReceived,
-    currentOffice: officeName(doc.currentOfficeId),
-    originOffice: officeName(doc.originOfficeId, doc.originOfficeOther),
-    destinationOffice: officeName(doc.destinationOfficeId, doc.destinationOfficeOther),
-    lastDetectedAt: doc.lastDetectedAt,
-    lastDetectedOffice: officeName(doc.lastDetectedOfficeId),
-    senderName: doc.senderName || '',
-    archived: Boolean(archive),
-    transmissions: transmissions.map((transmission) => ({
-      id: transmission.id,
-      fromOffice: officeName(transmission.fromOfficeId),
-      toOffice: officeName(transmission.toOfficeId),
-      transmissionDate: transmission.transmissionDate,
-      receivedAt: transmission.receivedAt,
-      status: transmission.receivedBy ? 'Received' : 'Pending receipt',
-    })),
-    timeline: publicTimeline,
-    updatedAt:
-      publicTimeline[publicTimeline.length - 1]?.timestamp ||
-      doc.archivedAt ||
-      doc.completedAt ||
-      doc.lastRoutedAt ||
-      doc.dateReceived,
-  });
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(publicRecord(doc, offices, transmissions));
 }));
 
 module.exports = router;
+module.exports.publicRecord = publicRecord;

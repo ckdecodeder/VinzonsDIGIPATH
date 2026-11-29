@@ -474,7 +474,9 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
     if (formErrorSummary) setFormErrorSummary('');
   };
 
+  const selectedDocumentTypeId = documentTypes.some(type => type.id === formData.documentTypeId) ? formData.documentTypeId : '';
   const validateScannerDetails = () => validateRequiredFields([
+    { key: 'documentTypeId', label: 'Document type', value: selectedDocumentTypeId },
     { key: 'subject', label: 'Document subject', value: formData.subject },
     { key: 'senderName', label: 'Sender name', value: formData.senderName },
     { key: 'toOfficeId', label: 'Destination office', value: formData.toOfficeId },
@@ -2238,7 +2240,7 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
                 <div className="form-grid">
                   <div className="form-group">
                     <label className="form-label" htmlFor="scan-documentTypeId">Document Type</label>
-                    <select id="scan-documentTypeId" className="form-select" value={formData.documentTypeId}
+                    <select id="scan-documentTypeId" className="form-select" required value={selectedDocumentTypeId}
                       onChange={e => {
                         const nextTypeId = e.target.value;
                         handleFormChange('documentTypeId', nextTypeId);
@@ -2246,6 +2248,7 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
                           setFormErrors(prev => clearFieldError(prev, 'documentTypeOther'));
                         }
                       }}>
+                      <option value="" disabled>Choose a document type</option>
                       {documentTypes.map(dt => (
                         <option key={dt.id} value={dt.id}>{dt.category}</option>
                       ))}

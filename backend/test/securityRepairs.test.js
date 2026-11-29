@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
-const jwt = require('jsonwebtoken');
+const { createToken } = require('../middleware/auth');
 const { RealtimeHub } = require('../ws/realtimeHub');
 
 const socket = (id, role = 'Office') => Object.assign(new EventEmitter(), {
@@ -37,7 +37,7 @@ test('WebSocket authentication rejects missing accounts and uses the current rol
   const original = process.env.JWT_SECRET; process.env.JWT_SECRET = 'synthetic-security-test-secret-0123456789';
   try {
     let user = null; const hub = new RealtimeHub({ resolveUser: async () => user }); hub.pushDeviceSnapshotToClient = () => {};
-    const token = jwt.sign({ id: 'ACCOUNT', role: 'Admin' }, process.env.JWT_SECRET, { expiresIn: '60s' });
+    const token = createToken({ id: 'ACCOUNT', role: 'Admin' });
     const missing = socket(); await hub.authenticateUser(missing, token); assert.equal(missing.closed, 4401);
     user = { id: 'ACCOUNT', role: 'Office', officeId: 'SOURCE' };
     const active = socket(); await hub.authenticateUser(active, token);
@@ -46,6 +46,18 @@ test('WebSocket authentication rejects missing accounts and uses the current rol
     hub.broadcastDataInvalidate(['documents']); assert.equal(active.messages.filter(m => m.type === 'data:invalidate').length, 0);
     await hub.revalidateUsers(); assert.equal(active.closed, 4401); clearTimeout(active.sessionTimer);
   } finally { if (original === undefined) delete process.env.JWT_SECRET; else process.env.JWT_SECRET = original; }
+});
+test('logout closes a WebSocket while its session lookup is pending', async () => {
+  let finish;
+  const hub = new RealtimeHub({ resolveUser: () => new Promise(resolve => { finish = resolve; }) });
+  const ws = socket();
+  const pending = hub.authenticateUser(ws, createToken({ id: 'PENDING' }));
+  assert.equal(hub.isUserLive(ws), false);
+  hub.revokeUser('PENDING', ws.auth.sessionId);
+  finish({ role: 'Office', officeId: 'SOURCE' });
+  await pending;
+  assert.equal(ws.closed, 4401);
+  assert.equal(ws.messages.length, 0);
 });
 test('deleted or reassigned accounts lose existing WebSocket sessions', async () => {
   const hub = new RealtimeHub({ resolveUser: async () => null }); const ws = socket('REMOVED'); hub.trackUserClient(ws);
