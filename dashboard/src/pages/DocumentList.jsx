@@ -1,3 +1,4 @@
+import TrackingNumberCopy from '../components/TrackingNumberCopy';
 import { countWorkflowStatuses, getWorkflowStatus } from '../utils/documentWorkflow.js';
 import { manilaDate, formatPhilippinesDateTime as formatDateTime } from '../utils/philippinesDateTime.js';
 import { focusFormError } from '../utils/formAccessibility';
@@ -1488,7 +1489,7 @@ const DocumentList = ({
                 <div>
                   <h2 ref={detailHeading} tabIndex={-1} id={`${formId}-detail-title`}>{doc.subject}</h2>
                   <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginTop: '0.2rem' }}>
-                    {doc.trackingNumber} - {getDocumentTypeLabel(doc)}
+                    {doc.trackingNumber && <><TrackingNumberCopy key={doc.trackingNumber} number={doc.trackingNumber} /> - </>}{getDocumentTypeLabel(doc)}
                   </p>
                 </div>
                 <button className="btn-icon" aria-label="Close document details" onClick={closeDetail}><X size={18} /></button>

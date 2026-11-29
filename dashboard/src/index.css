@@ -9855,3 +9855,28 @@ textarea:focus-visible, [role="button"]:focus-visible, [data-form-error]:focus {
   .document-entry-modal .modal-body > .form-group,
   .document-entry-modal .modal-body > div[style] { grid-column: 1 / -1; }
 }
+
+.tracking-number-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3em;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  user-select: text;
+}
+
+.tracking-number-copy:hover,
+.tracking-number-copy:focus-visible {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+
+.tracking-copy-notice:not(:empty) {
+  margin-inline-start: 0.5em;
+  font-weight: 600;
+}

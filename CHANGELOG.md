@@ -37,6 +37,10 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-11-30] - Copy tracking numbers from document details
+
+- FEATURE / LOCAL on main at d96be17. Both document-detail headers now offer a tracking-number copy button with hover/focus styling, inline success or failure feedback and a selection-based fallback for HTTP LAN access. Production build passed. Synthetic Edge preview verified hover, click, keyboard, exact copied value, denial and fallback using a simulated clipboard. Actual system clipboard and deployed site unverified. No data changes, commit, push or deployment. Roll back the two header integrations, TrackingNumberCopy.jsx and its CSS together.
+
 ## [2026-11-28] - Execute approved local defense repairs
 
 - FIX / LOCAL, completed November 30 on main at eda1609. Implemented the ten findings in the [defense repair plan and verification record](docs/FINAL_DEFENSE_REPAIR_PLAN_2026-11-28.md). Changes cover motor command confirmation (source review only), public tracking, persisted per-login sessions, directory transactions and references, notification concurrency, stable collection reads and Word query volume. Final review corrected secondary-date ordering and database ID ties.

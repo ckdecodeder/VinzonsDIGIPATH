@@ -8,6 +8,7 @@ import {
   Eye,
 } from 'lucide-react';
 import ModalOverlay from './ModalOverlay';
+import TrackingNumberCopy from './TrackingNumberCopy';
 import DocumentHandoffSummary from './DocumentHandoffSummary';
 import { getWorkflowStatus } from '../utils/documentWorkflow';
 import { getDocumentFiles } from '../utils/documentFiles';
@@ -94,7 +95,7 @@ const DocumentPreviewModal = ({
           <div>
             <h2 id={titleId}>{doc.subject}</h2>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginTop: '0.2rem' }}>
-              {doc.trackingNumber} - {getDocumentTypeLabel(doc)}
+              {doc.trackingNumber && <><TrackingNumberCopy key={doc.trackingNumber} number={doc.trackingNumber} /> - </>}{getDocumentTypeLabel(doc)}
             </p>
           </div>
           <button type="button" className="btn-icon" onClick={onClose} title="Close">
