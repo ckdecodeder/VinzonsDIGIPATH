@@ -67,12 +67,13 @@ const documentSmsEvents = (row, created) => {
   }
   return result;
 };
+const smsPreferenceFields = ['senderContact', 'notifySender', 'senderNotificationConsent', 'senderNotificationChannels'];
 const installSmsDocumentHooks = ({ DocumentModel, SmsNotificationModel, ready }) => {
   const record = async (row, options, created) => {
     const doc = row.get({ plain: true });
     const recipient = eligibleRecipient(doc);
     const events = recipient ? documentSmsEvents(row, created) : [];
-    const preferencesChanged = !created && ['senderContact', 'notifySender', 'senderNotificationConsent', 'senderNotificationChannels'].some(key => row.changed(key));
+    const preferencesChanged = !created && smsPreferenceFields.some(key => row.changed(key));
     if (!events.length && !preferencesChanged) return;
     if (!options.transaction) throw new Error('Document SMS events require a database transaction.');
     if (preferencesChanged) {
@@ -94,8 +95,11 @@ const installSmsDocumentHooks = ({ DocumentModel, SmsNotificationModel, ready })
       try { require('./realtime').broadcastDataInvalidate(['senderNotifications']); } catch { /* Reconnect/read refresh recovers missed invalidation. */ }
     });
   };
-  DocumentModel.addHook('beforeValidate', 'smsPreferences', row => validateSmsPreferences(row));
+  // Legacy records may carry non-PH contacts; only validate SMS fields on create or when those fields change.
+  DocumentModel.addHook('beforeValidate', 'smsPreferences', row => {
+    if (row.isNewRecord || smsPreferenceFields.some(key => row.changed(key))) validateSmsPreferences(row);
+  });
   DocumentModel.addHook('afterCreate', 'smsOutbox', (row, options) => record(row, options, true));
   DocumentModel.addHook('afterUpdate', 'smsOutbox', (row, options) => record(row, options, false));
 };
-module.exports = { normalizeSmsNumber, wantsSms, validateSmsPreferences, eligibleRecipient, buildSmsContent, documentSmsEvents, installSmsDocumentHooks };
+module.exports = { normalizeSmsNumber, wantsSms, validateSmsPreferences, eligibleRecipient, buildSmsContent, documentSmsEvents, installSmsDocumentHooks, smsPreferenceFields };

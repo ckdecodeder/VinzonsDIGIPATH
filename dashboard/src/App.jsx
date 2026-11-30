@@ -1,4 +1,3 @@
-import { manilaDate } from './utils/philippinesDateTime.js';
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import Layout from './components/Layout';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -6,7 +5,6 @@ import AppModal from './components/AppModal';
 import ActionToast from './components/ActionToast';
 import {
   getProcessActionToastMessage,
-  getStatusToastMessage,
   getTransmissionUpdateToastMessage,
   getVerificationToastMessage,
 } from './utils/actionToastMessages';
@@ -44,7 +42,7 @@ import PageShell from './components/PageShell';
 import { sortNewest } from './utils/sorting';
 import { confirmDocumentReceipt, receiveDocumentWithConfirmation } from './utils/receiveDocument';
 import { readDismissals, dismissalKey, resolveNotificationTarget } from './utils/notificationTarget';
-import { saveWorkflowAction } from './utils/workflowAction';
+import { saveWorkflowAction, workflowOperationId } from './utils/workflowAction';
 import { RealtimeProvider } from './context/RealtimeContext';
 import { realtimeClient } from './ws/realtimeClient';
 
@@ -58,7 +56,7 @@ const PAGE_STORAGE_KEY = 'dp_currentPage';
 
 const ROLE_PAGES = {
   admin: ['dashboard', 'documents', 'add-document', 'archives', 'offices', 'users', 'document-types', 'reports', 'logs', 'device-panel', 'scan-documents', 'profile-settings'],
-  mayor: ['dashboard', 'documents', 'add-document', 'archives', 'reports', 'logs', 'profile-settings'],
+  mayor: ['dashboard', 'documents', 'archives', 'reports', 'logs', 'profile-settings'],
   office: ['dashboard', 'documents', 'add-document', 'reports', 'logs', 'profile-settings'],
   receptionist: ['dashboard', 'scan-documents', 'documents', 'reports', 'logs', 'profile-settings'],
 };
@@ -514,25 +512,6 @@ function App() {
     refreshAfterMutation();
   };
 
-  const handleAddTransmission = async (transmission) => {
-    const savedTransmission = await runMutation(() => transmissionService.create({
-      ...transmission,
-      transmissionDate: transmission.transmissionDate || manilaDate(),
-    }));
-    upsertTransmission(savedTransmission);
-    showActionToast('created', 'Transmission created successfully');
-    refreshAfterMutation();
-    return savedTransmission;
-  };
-
-  const handleRouteDocument = async (transmission) => {
-    // Legacy route handler kept for compatibility — prefer handleSendDocument.
-    const toOfficeId = transmission?.toOfficeId;
-    const documentId = transmission?.documentId;
-    if (!documentId || !toOfficeId) return null;
-    return handleSendDocument(documentId, transmission.toOfficeIds || [toOfficeId]);
-  };
-
   const handleSendReconciled = (savedDoc) => {
     if (activeUserRef.current !== currentUser?.id) return;
     upsertDocument(savedDoc);
@@ -617,31 +596,29 @@ function App() {
     return savedArchive;
   };
 
-  const handleSetDocumentStatus = async (documentId, status) => {
-    const doc = documents.find((item) => item.id === documentId);
-    if (!doc) return;
-
-    const savedDoc = await runMutation(() => documentService.update({
-      ...doc,
-      status,
-      ...(status === 'Signed' ? { completedAt: new Date().toISOString() } : {}),
-    }));
-    upsertDocument(savedDoc);
-    showActionToast('saved', getStatusToastMessage(status));
-    refreshAfterMutation();
-    return savedDoc;
-  };
-
-  const handleVerifyDocument = async (documentId, intakeStatus, rejectionReason = '') => {
-    const savedDoc = await runMutation(() => documentService.verify(documentId, intakeStatus, rejectionReason));
+  const handleVerifyDocument = async (documentId, intakeStatus, rejectionReason = '', operationId) => {
+    const savedDoc = await runMutation(() => documentService.verify(documentId, intakeStatus, rejectionReason, operationId));
     upsertDocument(savedDoc);
     showActionToast('saved', getVerificationToastMessage(intakeStatus));
     refreshAfterMutation();
     return savedDoc;
   };
 
-  const handleProcessDocument = async (documentId, action, note = '') => {
-    const savedDoc = await runMutation(() => documentService.processNote(documentId, action, note));
+  const handleProcessDocument = async (documentId, action, note = '', operationId) => {
+    const userId = currentUser?.id;
+    if (action === 'complete_document') {
+      const confirmed = await confirmUser({
+        type: 'warning',
+        title: 'Complete document processing?',
+        message: 'Confirm no further routing is required. The document will move to Completed for digital archiving.',
+        confirmLabel: 'Complete processing',
+        cancelLabel: 'Cancel',
+      });
+      if (!confirmed || activeUserRef.current !== userId) return null;
+    }
+    const nextOperationId = operationId || workflowOperationId();
+    const savedDoc = await runMutation(() => documentService.processNote(documentId, action, note, nextOperationId));
+    if (activeUserRef.current !== userId) return savedDoc;
     upsertDocument(savedDoc);
     showActionToast('saved', getProcessActionToastMessage(action));
     refreshAfterMutation();
@@ -823,7 +800,7 @@ function App() {
 
   // Phase 4 — Document Type CRUD handlers
   const handleAddDocumentType = async (data) => {
-    const saved = await runMutation(() => documentTypeService.create(data));
+    const saved = await runMutation(() => documentTypeService.create(data), { inlineError: true });
     setDocumentTypes((prev) => [saved, ...prev]);
     showActionToast('created');
     refreshAfterMutation(['documentTypes', 'logs']);
@@ -831,7 +808,7 @@ function App() {
   };
 
   const handleUpdateDocumentType = async (id, data) => {
-    const saved = await runMutation(() => documentTypeService.update(id, data));
+    const saved = await runMutation(() => documentTypeService.update(id, data), { inlineError: true });
     setDocumentTypes((prev) => prev.map((t) => (t.id === id ? saved : t)));
     showActionToast('updated');
     refreshAfterMutation(['documentTypes', 'logs']);
@@ -1115,7 +1092,6 @@ function App() {
                 onReturnToSender={handleReturnToSender}
                 onReceiveTransmission={handleUpdateTransmission}
                 onReceiveLocal={handleReceiveLocal}
-                onSetDocumentStatus={handleSetDocumentStatus}
                 onVerifyDocument={handleVerifyDocument}
                 onProcessDocument={handleProcessDocument}
                 onWorkflowAction={handleWorkflowAction}
@@ -1219,7 +1195,6 @@ function App() {
               />
             );
           case 'documents':
-          case 'add-document':
             return (
               <DocumentList
                 key={`documents-${documentFocusKey}`}
@@ -1240,7 +1215,6 @@ function App() {
                 onReturnToSender={handleReturnToSender}
                 onReceiveTransmission={handleUpdateTransmission}
                 onReceiveLocal={handleReceiveLocal}
-                onSetDocumentStatus={handleSetDocumentStatus}
                 onVerifyDocument={handleVerifyDocument}
                 onProcessDocument={handleProcessDocument}
                 onWorkflowAction={handleWorkflowAction}
@@ -1251,7 +1225,6 @@ function App() {
                 focusedDelivery={focusedDelivery}
                 onFocusDocumentConsumed={handleFocusDocumentConsumed}
                 initialStatusFilter={documentStatusFocus}
-                autoOpenCreate={currentPage === 'add-document'}
                 onNotify={notifyUser}
               />
             );
@@ -1330,7 +1303,6 @@ function App() {
                 onReturnToSender={handleReturnToSender}
                 onReceiveTransmission={handleUpdateTransmission}
                 onReceiveLocal={handleReceiveLocal}
-                onSetDocumentStatus={handleSetDocumentStatus}
                 onVerifyDocument={handleVerifyDocument}
                 onProcessDocument={handleProcessDocument}
                 onWorkflowAction={handleWorkflowAction}

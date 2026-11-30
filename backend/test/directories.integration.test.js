@@ -138,4 +138,25 @@ test('directory changes through the HTTP API', { skip: !url, timeout: 30000 }, a
       LogModel.removeHook('afterCreate', 'hold-delete');
     }
   });
+
+  await t.test('editing a document type freezes active legacy documents even with non-PH sender contacts', async () => {
+    await DocumentTypeModel.create({ id: 'LEGACY-TYPE', category: 'Legacy Memo', mayorRequirement: 'signature', requiresMayorApproval: true });
+    await DocumentModel.create(document('LEGACY-SMS-DOC', {
+      documentTypeId: 'LEGACY-TYPE',
+      status: 'For Signing',
+      mayorRequirement: null,
+      notifySender: true,
+      senderNotificationConsent: true,
+      senderNotificationChannels: ['sms'],
+      senderContact: 'N/A',
+    }), { hooks: false });
+
+    const updated = await request('PUT', '/types/LEGACY-TYPE', { category: 'Legacy Memo', mayorRequirement: 'direct' });
+    assert.equal(updated.status, 200, JSON.stringify(updated.body));
+    assert.equal(updated.body.mayorRequirement, 'direct');
+
+    const frozen = await DocumentModel.findByPk('LEGACY-SMS-DOC');
+    assert.equal(frozen.get('mayorRequirement'), 'signature');
+    await assert.rejects(frozen.update({ senderContact: 'invalid-phone' }), /Philippine mobile number/);
+  });
 });

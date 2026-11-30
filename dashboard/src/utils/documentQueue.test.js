@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { countWorkflowStatuses } from './documentWorkflow.js';
 import { formatPhilippinesDateParts, formatPhilippinesDateTime } from './philippinesDateTime.js';
 import test from 'node:test';
@@ -115,4 +116,75 @@ test('historical calendar dates render without a fabricated time', () => {
   const parts = formatPhilippinesDateParts('2026-11-21T16:30:00Z');
   assert.equal(parts.date, '2026-11-22');
   assert.match(parts.time, /12:30/);
+});
+
+test('resubmitted Figure 5 approval and signature docs route directly to the single Mayor decision', () => {
+  const resubmittedApproval = document('Received', {
+    intakeStatus: 'Approved', mayorApprovalCleared: false, mayorRequirement: 'approval',
+  });
+  const resubmittedSignature = document('For Signing', {
+    intakeStatus: 'Approved', mayorApprovalCleared: false, mayorRequirement: 'signature',
+  });
+  assert.equal(getDocumentNextAction(resubmittedApproval, mayor), 'Approve document');
+  assert.equal(getDocumentNextAction(resubmittedSignature, mayor), 'Mark as signed');
+  assert.equal(matchesQueue(resubmittedApproval, 'Pending review', mayor), false);
+  assert.equal(matchesQueue(resubmittedSignature, 'Pending review', mayor), false);
+  assert.equal(matchesQueue(resubmittedSignature, 'Needs your action', mayor), true);
+  const pendingOtherReturn = [{ documentId: 'DOC', toOfficeId: 'OTHER', receivedBy: null }];
+  assert.equal(getDocumentNextAction(
+    document('Received', { originOfficeId: 'RECEPTION', currentOfficeId: 'RECEPTION', intakeStatus: 'Rejected' }),
+    receptionist,
+    pendingOtherReturn,
+  ), '');
+});
+
+test('inbound Outgoing document for Receptionist prompts receipt while in transit and completion or routing once received', () => {
+  const inTransit = document('In Transit', {
+    documentDirection: 'Outgoing',
+    currentOfficeId: 'OFFICE',
+    destinationOfficeId: 'RECEPTION',
+    requiredDestinationOfficeId: 'RECEPTION',
+    destinationReceiptConfirmed: false,
+  });
+  const delivery = [{ documentId: 'DOC', fromOfficeId: 'OFFICE', toOfficeId: 'RECEPTION', receivedBy: null }];
+  assert.equal(getDocumentNextAction(inTransit, receptionist, delivery), 'Receive document');
+  assert.equal(matchesQueue(inTransit, 'Pending receipt', receptionist, delivery), true);
+
+  const localPending = document('Received', {
+    documentDirection: 'Outgoing',
+    currentOfficeId: 'RECEPTION',
+    requiredDestinationOfficeId: 'RECEPTION',
+    destinationReceiptConfirmed: false,
+    localReceiptRequired: true,
+    localReceiptConfirmed: false,
+  });
+  assert.equal(getDocumentNextAction(localPending, receptionist), 'Receive document');
+
+  const receivedAtDestination = document('Received', {
+    documentDirection: 'Outgoing',
+    currentOfficeId: 'RECEPTION',
+    destinationOfficeId: 'RECEPTION',
+    requiredDestinationOfficeId: 'RECEPTION',
+    destinationReceiptConfirmed: true,
+  });
+  assert.equal(getDocumentNextAction(receivedAtDestination, receptionist, [{ ...delivery[0], receivedBy: 'RECEP-1' }]), 'Complete processing');
+
+  const receivedIntermediate = { ...receivedAtDestination, requiredDestinationOfficeId: 'OTHER', destinationReceiptConfirmed: false };
+  assert.equal(getDocumentNextAction(receivedIntermediate, receptionist, [{ ...delivery[0], receivedBy: 'RECEP-1' }]), 'Send document');
+});
+
+test('ReceptionistDashboard guards Return to Sender, surfaces inbound Outgoing deliveries, and sets explicit button types', () => {
+  const source = fs.readFileSync(new URL('../pages/ReceptionistDashboard.jsx', import.meta.url), 'utf8');
+  assert.match(source, /import\s*\{[^}]*\bcanReturnToSender\b[^}]*\blocalReceiptPending\b[^}]*\}\s*from\s*'\.\.\/utils\/documentActionRules'/);
+  assert.match(source, /canReturnToSender\(doc,\s*currentUser,\s*transmissions\)\s*&&\s*onReturnToSender/);
+  assert.doesNotMatch(source, /doc\.intakeStatus\s*===\s*'Rejected'\s*&&\s*onReturnToSender/);
+  assert.match(source, /const rejectedDocs = incomingDocuments\.filter\([\s\S]*?getWorkflowStatus\(d\)\s*!==\s*'In Transit'/);
+  assert.match(source, /const officeDeliveries =[\s\S]*?d\.documentDirection === 'Outgoing'/);
+  assert.match(source, /Office deliveries for your office \(\{officeDeliveries\.length\}\)/);
+  const buttons = [...source.matchAll(/<button\b(?:[^>"'{]|"[^"]*"|'[^']*'|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})*>/g)].map(match => match[0]);
+  assert.equal(buttons.length, (source.match(/<button\b/g) || []).length);
+  assert.ok(buttons.length > 0);
+  for (const tag of buttons) {
+    assert.match(tag, /\btype="(?:button|submit|reset)"/, `Missing explicit button type on: ${tag}`);
+  }
 });

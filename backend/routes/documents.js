@@ -22,7 +22,7 @@ const {
 const { broadcastDataInvalidate } = require('../utils/realtime');
 const { getScopedDocumentQueryWithTransmissions, getScopedDocumentReadQuery } = require('../utils/documentScope');
 const { persistAttachments, getScannerPages, maxAttachmentsPerDocument } = require('../utils/attachments');
-const { validateSmsPreferences } = require('../utils/sms');
+const { validateSmsPreferences, smsPreferenceFields } = require('../utils/sms');
 const { parsePagination, contains, andFilters, readCollectionBatch, documentSummaryAttributes } = require('../utils/listing');
 const {
   buildInitialOfficeRoute,
@@ -166,8 +166,8 @@ const assertValidDocumentUpdate = (req, existingDoc, updates) => {
     throw err;
   }
 
-  if (req.user?.role === 'Office' && existingDoc.status === 'In Transit') {
-    throw createHttpError('Office users can track documents in transit but cannot edit them until receipt', 403);
+  if (req.user?.role !== 'Admin' && existingDoc.status === 'In Transit') {
+    throw createHttpError('Documents in transit cannot be edited until receipt is confirmed', 403);
   }
 
   const comparable = (value) => value === undefined || value === null ? '' : value;
@@ -181,8 +181,8 @@ const assertValidDocumentUpdate = (req, existingDoc, updates) => {
     }
   }
 
-  if (!isApprovalRole(req) && existingDoc.currentOfficeId !== getUserOfficeId(req)) {
-    const err = new Error('Only the current office or an approval user can edit this document');
+  if (req.user?.role !== 'Admin' && existingDoc.currentOfficeId !== getUserOfficeId(req)) {
+    const err = new Error('Only the current holding office or an Admin can edit this document');
     err.status = 403;
     throw err;
   }
@@ -567,11 +567,15 @@ router.post('/', documentCreateRoles, asyncHandler(async (req, res) => {
 router.post('/:id/receive-local', allRoles, asyncHandler(async (req, res) => {
   if (req.body.confirmReceipt !== true) throw createHttpError('Confirm receipt before continuing.', 400);
   const scoped = await assertCanAccessDocument(req, req.params.id);
+  let alreadyConfirmed = false;
   const received = await withModelTransaction(Document._Model, async () => {
     const doc = await Document.findOne({ id: scoped.id }).forUpdate();
     if (!doc) throw createHttpError('Document no longer exists.', 404);
     assertCurrentCustody(req, doc);
-    if (doc.localReceiptRequired && doc.localReceiptConfirmed) return doc;
+    if (doc.localReceiptRequired && doc.localReceiptConfirmed) {
+      alreadyConfirmed = true;
+      return doc;
+    }
     if (!localReceiptPending(doc) || !registrationStatuses.includes(normalizeWorkflowStatus(doc.status))
         || !['Approved', 'Pending Review'].includes(doc.intakeStatus)) {
       throw createHttpError('This document is not awaiting receipt at its current office.', 409);
@@ -585,13 +589,20 @@ router.post('/:id/receive-local', allRoles, asyncHandler(async (req, res) => {
       ...(doc.currentOfficeId === doc.requiredDestinationOfficeId ? { destinationReceiptConfirmed: true } : {}),
     });
   });
-  broadcastDataInvalidate(['documents']);
+  if (!alreadyConfirmed) {
+    await runPostSaveSideEffects('receive_local_log', () => createLogEntry(req, 'document_received_local', `Received at office: ${received.subject}`, received.id));
+    broadcastDataInvalidate(['documents', 'logs']);
+  }
   res.json(received);
 }));
 
 router.put('/:id', allRoles, asyncHandler(async (req, res) => {
   const existingDoc = await assertCanAccessDocument(req, req.params.id);
-  validateSmsPreferences({ ...existingDoc.toJSON(), ...req.body });
+  const existingPlain = existingDoc.toJSON();
+  const smsChanged = smsPreferenceFields.some(key => (
+    req.body[key] !== undefined && JSON.stringify(req.body[key] ?? null) !== JSON.stringify(existingPlain[key] ?? null)
+  ));
+  if (smsChanged) validateSmsPreferences({ ...existingPlain, ...req.body });
   if (
     req.body.documentTypeId !== undefined
     && req.body.documentTypeId !== existingDoc.documentTypeId
@@ -889,11 +900,10 @@ router.post('/:id/resubmit', documentCreateRoles, asyncHandler(async (req, res) 
         doc.id,
       )),
       {
-        ...buildResubmissionUpdates(),
+        ...buildResubmissionUpdates(doc),
         destinationReceiptConfirmed: false,
         localReceiptRequired: doc.currentOfficeId === reviewOffice,
         localReceiptConfirmed: false,
-        status: currentStatus === 'Returned to Sender' ? 'Received' : currentStatus,
         completedAt: '',
       },
       { validate: operation.validate }
@@ -940,11 +950,15 @@ router.post('/:id/process-note', allRoles, asyncHandler(async (req, res) => {
   if (action === 'review_historical_receipt') {
     if (req.user.role !== 'Admin') throw createHttpError('Only an Admin can review historical receipts.', 403);
     if (!note) throw createHttpError('Describe the destination and receipt evidence.', 400);
+    let alreadyRecorded = false;
     const saved = await withModelTransaction(Document._Model, async () => {
       const doc = await Document.findOne({ id: req.params.id }).forUpdate();
       if (!doc) throw createHttpError('Document not found.', 404);
       const operation = workflowOperation(req, doc, action);
-      if (operation.recorded) return doc;
+      if (operation.recorded) {
+        alreadyRecorded = true;
+        return doc;
+      }
       if (doc.requiredDestinationOfficeId || !doc.currentOfficeId
           || ![...transmittableStatuses, 'Completed'].includes(normalizeWorkflowStatus(doc.status))
           || (doc.intakeStatus || 'Approved') !== 'Approved') {
@@ -972,12 +986,17 @@ router.post('/:id/process-note', allRoles, asyncHandler(async (req, res) => {
         ...(local ? { localReceiptConfirmed: true } : {}),
       });
     });
-    broadcastDataInvalidate(['documents']);
+    if (!alreadyRecorded) {
+      await runPostSaveSideEffects('historical_review_log', () => createLogEntry(req, action, `Reviewed historical receipt: ${saved.subject}`, saved.id));
+      broadcastDataInvalidate(['documents', 'logs']);
+    }
     return res.json(saved);
   }
 
   if (action === 'complete_document') {
     const doc = await assertCanAccessDocument(req, req.params.id);
+    const operation = workflowOperation(req, doc, action);
+    if (operation.recorded) return res.json(doc);
     assertCurrentCustody(req, doc);
     const receiptProblem = destinationReceiptProblem(doc);
     if (receiptProblem) throw createHttpError(receiptProblem, 409);
@@ -988,10 +1007,23 @@ router.post('/:id/process-note', allRoles, asyncHandler(async (req, res) => {
     }
     const deliveries = await Transmission.find({ documentId: doc.id }).lean();
     if (deliveries.some(item => !item.receivedBy)) throw createHttpError('An office receipt is still pending.', 409);
-    const saved = await appendDocumentTimeline(doc.id, createTimelineEvent(req, action, 'Processing completed',
-      'Holding office confirmed no further routing is required.', doc.currentOfficeId, doc.id),
-      { status: 'Completed', completedAt: new Date().toISOString() }, { validate: snapshotGuard(req, doc, { custody: true }) });
-    broadcastDataInvalidate(['documents', 'logs']);
+    const saved = await appendDocumentTimeline(
+      doc.id,
+      operation.event(createTimelineEvent(req, action, 'Processing completed',
+        'Holding office confirmed no further routing is required.', doc.currentOfficeId, doc.id)),
+      { status: 'Completed', completedAt: new Date().toISOString() },
+      { validate: operation.validate },
+    );
+    await runPostSaveSideEffects('complete_log', () => createLogEntry(req, action, `Completed processing: ${saved.subject}`, saved.id));
+    await runPostSaveSideEffects('complete_notify', () => notifyApprovalUsers({
+      title: 'Document ready to archive',
+      message: `${saved.trackingNumber} completed processing and is ready for digital archiving.`,
+      type: 'success',
+      referenceType: 'document',
+      referenceId: saved.id,
+      page: 'documents',
+    }));
+    broadcastDataInvalidate(['documents', 'logs', 'notifications']);
     return res.json(saved);
   }
   if (!isApprovalRole(req)) throw createHttpError('Approval role required for this action.', 403);
@@ -1150,11 +1182,20 @@ router.delete('/:id', adminOnly, asyncHandler(async (req, res) => {
     doc = await Document.findOne({ id: req.params.id }).forUpdate();
     if (!doc) { const error = new Error('Document not found'); error.status = 404; throw error; }
     const [relatedTransmissions, relatedArchives, relatedEvents, relatedCommands] = await Promise.all([
-      Transmission.find({ documentId: req.params.id }).select('id').lean(),
+      Transmission.find({ documentId: req.params.id }).select('id receivedBy').lean(),
       Archive.find({ documentId: req.params.id }).select('id').lean(),
       DeviceEvent.find({ documentId: req.params.id }).select('id').lean(),
       Command.find({ resultDocumentId: req.params.id }).select('id').lean(),
     ]);
+    if (doc.status === 'Archived' || relatedArchives.length > 0) {
+      throw createHttpError('Archived documents cannot be deleted.', 409);
+    }
+    if (normalizeWorkflowStatus(doc.status) === 'Completed'
+      || Boolean(doc.localReceiptConfirmed)
+      || Boolean(doc.destinationReceiptConfirmed)
+      || relatedTransmissions.some((item) => Boolean(item.receivedBy))) {
+      throw createHttpError('Documents with confirmed receipt or completed processing cannot be deleted.', 409);
+    }
     const relatedReferenceIds = [
       req.params.id,
       ...relatedTransmissions.map((item) => item.id),

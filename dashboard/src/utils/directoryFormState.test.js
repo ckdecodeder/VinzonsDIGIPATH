@@ -63,3 +63,9 @@ for (const page of ['OfficeList', 'DocumentTypeList']) {
     assert.equal(app.state.formError, ''); assert.equal(app.state.focused, 0);
   });
 }
+
+test('App keeps Document Type create and update errors inline inside the form modal', () => {
+  const source = fs.readFileSync(new URL('../App.jsx', import.meta.url), 'utf8');
+  assert.match(source, /runMutation\(\(\) => documentTypeService\.create\(data\), \{ inlineError: true \}\)/);
+  assert.match(source, /runMutation\(\(\) => documentTypeService\.update\(id, data\), \{ inlineError: true \}\)/);
+});

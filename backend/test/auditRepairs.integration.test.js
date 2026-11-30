@@ -37,12 +37,13 @@ before(async () => {
   const handoffs = createHandoffService({ ...raw, TransmissionModel: new Proxy(raw.TransmissionModel, { get(target, key) { if (key === 'bulkCreate') return (...args) => { if (failSend) throw new Error('Synthetic handoff failure'); return target.bulkCreate(...args); }; return Reflect.get(target, key); } }) });
   const archive = require('../utils/archiveWorkflow').createArchiveService(raw);
   const context = require('../utils/transactionContext');
-  const helpers = require('../utils/helpers');
+  const helpers = await loadModule(path.resolve(__dirname, '../utils/helpers.js'), { '../models': models });
   const overrides = {
     '../models': models,
     '../middleware/auth': { ...require('../middleware/auth'), protect: (req, res, next) => req.user ? next() : res.sendStatus(401) },
-    '../utils/helpers': { ...helpers, createLogEntry: async () => {}, createNotification: async () => { if (failNotifications) throw Error('Synthetic notification failure'); }, notifyApprovalUsers: async () => { if (failNotifications) throw Error('Synthetic notification failure'); },
-      appendDocumentTimeline: (id, event, updates, opts = {}) => models.Document.findOneAndUpdate({ id }, { $set: updates, $push: { timeline: event } }, { new: true, ...opts }) },
+    '../utils/helpers': { ...helpers,
+      createNotification: async payload => { if (failNotifications) throw Error('Synthetic notification failure'); return helpers.createNotification(payload); },
+      notifyApprovalUsers: async payload => { if (failNotifications) throw Error('Synthetic notification failure'); return helpers.notifyApprovalUsers(payload); } },
     '../utils/documentHandoffs': { sendHandoffs: handoffs.send, receiveHandoff: handoffs.receive, cancelHandoff: handoffs.cancel },
     '../utils/archiveWorkflow': { ...require('../utils/archiveWorkflow'), archiveDocument: archive.create, restoreArchive: archive.remove },
     '../utils/realtime': { broadcastDataInvalidate: () => { invalidations++; }, broadcastDeviceUpdated: () => {}, broadcastCommandUpdated: () => {}, pushCommandToDevice: () => false },
@@ -106,6 +107,7 @@ integration('Figure 5: historical closure requires documented receipt review and
   const results = await Promise.all([request(url, 'POST', review), request(url, 'POST', review)]);
   assert.deepEqual(results.map(result => result.status), [200, 200]);
   assert.equal(results[0].body.timeline.filter(event => event.action === review.action).length, 1);
+  assert.equal(await raw.LogModel.count({ where: { action: review.action, referenceId: 'HIST-RECEIPT-REVIEW' } }), 1);
   assert.equal((await request(url, 'POST', { action: 'complete_document' })).status, 200);
 });
 
@@ -367,6 +369,7 @@ integration('Audit repair: scanner admission serializes concurrent requests and 
   assert.equal((await request('/commands', 'POST', { deviceId: 'TEST-DEVICE', command: 'CAMERA_LIGHT' })).status, 201);
 });
 integration('Audit repair: Office log pages and totals exclude unrelated activity', async () => {
+  await raw.LogModel.destroy({ where: {} });
   await raw.LogModel.bulkCreate([{ id: 'LOG-OWN', userId: 'TEST-USER', action: 'synthetic', referenceId: 'OWN' }, { id: 'LOG-PRIVATE', userId: 'OTHER-USER', action: 'synthetic', referenceId: 'PRIVATE' }]);
   const response = await request('/logs?limit=20', 'GET', null, 'Office', 'SOURCE');
   assert.equal(response.status, 200, response.text); assert.equal(response.body.total, 1); assert.equal(response.body.items[0].id, 'LOG-OWN');
@@ -433,11 +436,14 @@ integration('Audit repair: late hardware acknowledgements cannot reactivate term
 });
 integration('Audit repair: deletion and archiving preserve cross-record integrity under concurrency', async () => {
   await fixture('DELETE-RACE', { status: 'Completed', completedAt: new Date().toISOString(), scannedImageUrl: png });
-  const results = await Promise.all([request('/documents/DELETE-RACE', 'DELETE'), request('/archives', 'POST', { documentId: 'DELETE-RACE', finalAttachmentId: 'DELETE-RACE-scan' })]);
-  assert.equal(results[0].status, 200, JSON.stringify(results));
-  assert([200, 404, 409].includes(results[1].status));
-  assert.equal(await raw.DocumentModel.count({ where: { id: 'DELETE-RACE' } }), 0);
-  assert.equal(await raw.ArchiveModel.count({ where: { documentId: 'DELETE-RACE' } }), 0);
+  const [deleted, archived] = await Promise.all([
+    request('/documents/DELETE-RACE', 'DELETE'),
+    request('/archives', 'POST', { documentId: 'DELETE-RACE', finalAttachmentId: 'DELETE-RACE-scan' }),
+  ]);
+  assert.equal(deleted.status, 409, deleted.text);
+  assert.equal(archived.status, 200, archived.text);
+  assert.equal(await raw.DocumentModel.count({ where: { id: 'DELETE-RACE' } }), 1);
+  assert.equal(await raw.ArchiveModel.count({ where: { documentId: 'DELETE-RACE' } }), 1);
 });
 
 
@@ -528,6 +534,8 @@ integration('Figure 5: revision is private, atomic, replay-safe and retains the 
   assert.equal(revised.trackingNumber, original.trackingNumber);
   assert.equal(revised.intakeOfficeId, 'SOURCE');
   assert.equal(revised.requiredDestinationOfficeId, 'OTHER');
+  assert.equal(revised.intakeStatus, 'Approved');
+  assert.equal(revised.preTransitStatus, 'For Signing');
   const corrections = revised.timeline.filter(event => event.action === 'document_resubmitted');
   assert.equal(corrections.length, 1);
   assert.equal(corrections[0].userId, 'TEST-USER');
@@ -538,7 +546,10 @@ integration('Figure 5: revision is private, atomic, replay-safe and retains the 
   assert.doesNotMatch(JSON.stringify(publicRecord(revised.toJSON(), [], [])), /Private (correction|rejection) fixture/);
   assert.equal(await raw.TransmissionModel.count({ where: { documentId: original.id, toOfficeId: 'MAYOR' } }), 2);
   await receive('Mayor', 'MAYOR');
-  assert.equal((await act('/verify', { intakeStatus: 'Approved' }, 'Mayor', 'MAYOR')).status, 200);
+  const atMayor = await raw.DocumentModel.findByPk(original.id);
+  assert.equal(atMayor.status, 'For Signing');
+  assert.equal(atMayor.intakeStatus, 'Approved');
+  assert.equal(atMayor.mayorApprovalCleared, false);
   assert.equal((await act('/process-note', { action: 'sign_document' }, 'Mayor', 'MAYOR')).status, 200);
   assert.equal((await act('/process-note', { action: 'complete_document' }, 'Mayor', 'MAYOR')).status, 409);
   assert.equal((await act('/send', { toOfficeIds: ['OTHER'] }, 'Mayor', 'MAYOR')).status, 200);
@@ -584,6 +595,7 @@ integration('Figure 5: Admin local intake requires receipt and a separate receiv
   assert.deepEqual(receipts.map(result => result.status), [200, 200]);
   const row = await raw.DocumentModel.findByPk(local.body.id);
   assert.equal(row.timeline.filter(event => event.action === 'document_received_local').length, 1);
+  assert.equal(await raw.LogModel.count({ where: { action: 'document_received_local', referenceId: local.body.id } }), 1);
   assert.equal(await raw.TransmissionModel.count({ where: { documentId: row.id } }), 0);
   assert.equal((await request(resource + '/process-note', 'POST', { action: 'complete_document' })).status, 200);
 });
@@ -703,4 +715,118 @@ integration('Audit follow-up: generic signing succeeds once and invalidates desp
       } finally { failNotifications = false; }
     }
   }
+});
+
+integration('Figure 5: outgoing approval resubmission supports repeated rejection and one-step Mayor approval', async () => {
+  const created = await request('/documents', 'POST', {
+    subject: 'Outgoing approval resubmission', senderName: 'Office Staff', destinationOfficeId: 'OTHER',
+    requestedMayorAction: 'approval', scannedFiles: [{ name: 'fixture.png', dataUrl: png }],
+  }, 'Office', 'SOURCE');
+  assert.equal(created.status, 201, created.text);
+  const id = created.body.id;
+  const resource = '/documents/' + id;
+  const receive = async (role, office) => {
+    const delivery = await raw.TransmissionModel.findOne({ where: { documentId: id, toOfficeId: office, receivedBy: null } });
+    assert.ok(delivery);
+    assert.equal((await request('/transmissions/' + delivery.id, 'PUT', { confirmReceipt: true }, role, office)).status, 200);
+  };
+
+  for (const round of ['First', 'Second']) {
+    await receive('Mayor', 'MAYOR');
+    const atMayor = await raw.DocumentModel.findByPk(id);
+    assert.equal(atMayor.status, 'Received');
+    assert.equal(atMayor.intakeStatus, 'Approved');
+    assert.equal(atMayor.mayorApprovalCleared, false);
+    const rejected = await request(resource + '/verify', 'POST', { intakeStatus: 'Rejected', rejectionReason: `${round} missing annex` }, 'Mayor', 'MAYOR');
+    assert.equal(rejected.status, 200, rejected.text);
+    await receive('Office', 'SOURCE');
+    const resubmitted = await request(resource + '/resubmit', 'POST', { correctionNote: `${round} correction attached` }, 'Office', 'SOURCE');
+    assert.equal(resubmitted.status, 200, resubmitted.text);
+    assert.equal(resubmitted.body.intakeStatus, 'Approved');
+    assert.equal(resubmitted.body.preTransitStatus, 'Received');
+  }
+
+  await receive('Mayor', 'MAYOR');
+  const approved = await request(resource + '/process-note', 'POST', { action: 'approve_document' }, 'Mayor', 'MAYOR');
+  assert.equal(approved.status, 200, approved.text);
+  assert.equal(approved.body.mayorApprovalCleared, true);
+  assert.equal((await request(resource + '/send', 'POST', { toOfficeIds: ['OTHER'] }, 'Mayor', 'MAYOR')).status, 200);
+});
+
+integration('Figure 5: DELETE blocks archived records and confirmed receipts while allowing unreceived drafts', async () => {
+  const register = subject => request('/documents', 'POST', {
+    subject, senderName: 'Fixture', destinationOfficeId: 'OTHER', scannedFiles: [{ name: 'fixture.png', dataUrl: png }],
+  }, 'Office', 'SOURCE');
+
+  const draft = await register('Unreceived draft');
+  assert.equal(draft.status, 201, draft.text);
+  assert.equal((await request('/documents/' + draft.body.id, 'DELETE')).status, 200);
+  assert.equal(await raw.DocumentModel.count({ where: { id: draft.body.id } }), 0);
+  assert.equal(await raw.TransmissionModel.count({ where: { documentId: draft.body.id } }), 0);
+
+  const received = await register('Received document');
+  assert.equal(received.status, 201, received.text);
+  const delivery = await raw.TransmissionModel.findOne({ where: { documentId: received.body.id, toOfficeId: 'OTHER' } });
+  assert.equal((await request('/transmissions/' + delivery.id, 'PUT', { confirmReceipt: true }, 'Office', 'OTHER')).status, 200);
+  assert.equal((await request('/documents/' + received.body.id, 'DELETE')).status, 409);
+  assert.equal(await raw.DocumentModel.count({ where: { id: received.body.id } }), 1);
+
+  await fixture('DELETE-LOCAL', { status: 'Received', localReceiptRequired: true, localReceiptConfirmed: true, destinationReceiptConfirmed: true });
+  assert.equal((await request('/documents/DELETE-LOCAL', 'DELETE')).status, 409);
+  assert.equal(await raw.DocumentModel.count({ where: { id: 'DELETE-LOCAL' } }), 1);
+
+  await fixture('DELETE-ARCHIVED', { status: 'Completed', completedAt: new Date().toISOString(), scannedImageUrl: png });
+  assert.equal((await request('/documents/DELETE-ARCHIVED', 'DELETE')).status, 409);
+  assert.equal((await request('/archives', 'POST', { documentId: 'DELETE-ARCHIVED', finalAttachmentId: 'DELETE-ARCHIVED-scan' })).status, 200);
+  assert.equal((await request('/documents/DELETE-ARCHIVED', 'DELETE')).status, 409);
+  assert.equal(await raw.DocumentModel.count({ where: { id: 'DELETE-ARCHIVED' } }), 1);
+  assert.equal(await raw.ArchiveModel.count({ where: { documentId: 'DELETE-ARCHIVED' } }), 1);
+});
+
+integration('Figure 5: PUT enforces holding custody and non-transit edits for Mayor and Receptionist', async () => {
+  const created = await request('/documents', 'POST', {
+    subject: 'Custody edit parity', senderName: 'Fixture', destinationOfficeId: 'OTHER',
+    documentTypeId: 'TYPE', scannedFiles: [{ name: 'fixture.png', dataUrl: png }],
+  }, 'Receptionist', 'SOURCE');
+  assert.equal(created.status, 201, created.text);
+  const id = created.body.id;
+
+  // In Transit: neither sending Receptionist nor Mayor can edit; Admin still can.
+  assert.equal((await request('/documents/' + id, 'PUT', { remarks: 'Early edit' }, 'Receptionist', 'SOURCE')).status, 403);
+  assert.equal((await request('/documents/' + id, 'PUT', { remarks: 'Mayor transit edit' }, 'Mayor', 'MAYOR')).status, 403);
+
+  // Held by OTHER: Mayor cannot edit another office's record.
+  const delivery = await raw.TransmissionModel.findOne({ where: { documentId: id, toOfficeId: 'OTHER' } });
+  assert.equal((await request('/transmissions/' + delivery.id, 'PUT', { confirmReceipt: true }, 'Office', 'OTHER')).status, 200);
+  assert.equal((await request('/documents/' + id, 'PUT', { remarks: 'Mayor wrong office' }, 'Mayor', 'MAYOR')).status, 403);
+  assert.equal((await request('/documents/' + id, 'PUT', { remarks: 'Admin edit allowed' }, 'Admin', 'MAYOR')).status, 200);
+
+  // Held by MAYOR (not In Transit): Mayor can edit/attach signed copy.
+  assert.equal((await request('/documents/' + id + '/send', 'POST', { toOfficeIds: ['MAYOR'] }, 'Office', 'OTHER')).status, 200);
+  const toMayor = await raw.TransmissionModel.findOne({ where: { documentId: id, toOfficeId: 'MAYOR', receivedBy: null } });
+  assert.equal((await request('/transmissions/' + toMayor.id, 'PUT', { confirmReceipt: true }, 'Mayor', 'MAYOR')).status, 200);
+  assert.equal((await request('/documents/' + id, 'PUT', { remarks: 'Signed scan attached' }, 'Mayor', 'MAYOR')).status, 200);
+});
+
+integration('Figure 5: complete_document logs activity, notifies approval roles, and is idempotent on replay', async () => {
+  await fixture('COMPLETE-IDEMPOTENT');
+  const operationId = randomUUID();
+  const complete = () => request('/documents/COMPLETE-IDEMPOTENT/process-note', 'POST', { action: 'complete_document', operationId });
+  const concurrent = await Promise.all([complete(), complete()]);
+  assert.ok(concurrent.some(r => r.status === 200), JSON.stringify(concurrent));
+  assert.ok(concurrent.every(r => [200, 409].includes(r.status)), JSON.stringify(concurrent));
+  const replay = await complete();
+  assert.equal(replay.status, 200, replay.text);
+  assert.equal(replay.body.status, 'Completed');
+
+  const saved = await raw.DocumentModel.findByPk('COMPLETE-IDEMPOTENT');
+  assert.equal(saved.timeline.filter(event => event.action === 'complete_document' && event.operationId === operationId).length, 1);
+
+  const logs = await raw.LogModel.findAll({ where: { action: 'complete_document', referenceId: 'COMPLETE-IDEMPOTENT' } });
+  assert.equal(logs.length, 1);
+  assert.match(logs[0].details, /Completed processing:/);
+
+  const notifications = await raw.NotificationModel.findAll({ where: { referenceId: 'COMPLETE-IDEMPOTENT', title: 'Document ready to archive' } });
+  assert.deepEqual(notifications.map(n => n.role).sort(), ['Admin', 'Mayor']);
+  assert.ok(notifications.every(n => n.type === 'success' && n.referenceType === 'document' && n.page === 'documents'));
 });

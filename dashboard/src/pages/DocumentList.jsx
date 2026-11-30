@@ -1,6 +1,7 @@
 import RegistrationFields from '../components/RegistrationFields';
 import RegistrationAttachment from '../components/RegistrationAttachment';
 import { fileToRegistrationAttachment } from '../utils/registrationAttachment';
+import { downloadAttachment } from '../utils/attachmentDownload';
 import TrackingNumberCopy from '../components/TrackingNumberCopy';
 import { countWorkflowStatuses, getWorkflowStatus } from '../utils/documentWorkflow.js';
 import { manilaDate, formatPhilippinesDateTime as formatDateTime } from '../utils/philippinesDateTime.js';
@@ -35,10 +36,15 @@ import {
   canAcknowledgeDocument as canAcknowledgeByWorkflow,
   destinationReceiptPending,
   canArchiveDocument as canArchiveByWorkflow,
+  canDeleteDocument as canDeleteByWorkflow,
+  canManageDocumentAttachments,
   canRejectDocument as canRejectByWorkflow,
+  canReturnToSender as canReturnToSenderByWorkflow,
   canSignDocument as canSignByWorkflow,
   canTakeDocumentAction as canActByWorkflow,
   getMayorRequirement,
+  hasConfirmedReturn as hasConfirmedReturnByWorkflow,
+  isInternalDocument,
   isOfficeReadOnlyTracking,
   localReceiptPending,
   mayorDecisionPending,
@@ -62,7 +68,6 @@ const DocumentList = ({
   onSendDocument,
   onSendReconciled,
   pendingSendAttempts,
-  onRouteDocument,
   onReceiveTransmission,
   onReceiveLocal,
   onVerifyDocument,
@@ -81,15 +86,11 @@ const DocumentList = ({
   onNotify,
 }) => {
   const formId = useId();
-  const sendDocument = onSendDocument || (async (documentId, toOfficeIds) => {
-    if (onRouteDocument && toOfficeIds?.[0]) {
-      return onRouteDocument({ documentId, toOfficeIds, toOfficeId: toOfficeIds[0], fromOfficeId: currentUser?.officeId });
-    }
-    return null;
-  });
+  const sendDocument = onSendDocument || (async () => null);
 
   const mayorsOfficeId = offices.find(o => o.name?.toLowerCase().includes('mayor'))?.id || 'OFF-001';
   const isOfficeUser = currentRole === 'office' || currentUser?.role === 'Office';
+  const canCreate = currentRole === 'admin' || currentRole === 'receptionist' || isOfficeUser;
   const getInitialForm = () => {
     const myOfficeId = currentUser?.officeId || offices[0]?.id || 'OFF-001';
     return {
@@ -135,13 +136,13 @@ const DocumentList = ({
   const documentSubmitGate = useRef(null);
   if (!documentSubmitGate.current) documentSubmitGate.current = createSubmissionGate(setIsSavingDocument);
   const [editDoc, setEditDoc] = useState(null);
-  const [expandedRow, setExpandedRow] = useState(null);
   const [sortBy, setSortBy] = useState('dateReceived');
   const [sortAsc, setSortAsc] = useState(false);
   const [formData, setFormData] = useState(getInitialForm);
   const selectedDocumentType = documentTypes.find(type => type.id === formData.documentTypeId);
   const selectedDocumentTypeId = selectedDocumentType?.id || '';
-  const requiresOtherDocumentType = !isOfficeUser && Boolean(selectedDocumentType?.category?.toLowerCase().includes('other'));
+  const isInternalEditing = isInternalDocument(editDoc, isOfficeUser);
+  const requiresOtherDocumentType = !isInternalEditing && Boolean(selectedDocumentType?.category?.toLowerCase().includes('other'));
   const [attachmentFile, setAttachmentFile] = useState(null);
   const [formScannedFiles, setFormScannedFiles] = useState([]);
   const [downloadFormats, setDownloadFormats] = useState({});
@@ -180,6 +181,9 @@ const DocumentList = ({
   const localSendAttempts = useRef(new Map());
   const sendAttempts = pendingSendAttempts || localSendAttempts.current;
   const [receivingDocumentId, setReceivingDocumentId] = useState('');
+  const [completingDocumentId, setCompletingDocumentId] = useState('');
+  const [verifyingDocumentId, setVerifyingDocumentId] = useState('');
+  const [returningDocumentId, setReturningDocumentId] = useState('');
 
   const detailVersion = documents.find((item) => item.id === detailDoc?.id)?.updatedAt;
   const smsVersion = senderNotifications.filter(item => item.documentId === detailDoc?.id)
@@ -253,11 +257,7 @@ const DocumentList = ({
   const finalWorkflowStatuses = ['Signed', 'Acknowledged'];
   const transmittableStatuses = [...registrationStatuses, ...finalWorkflowStatuses];
   const statuses = ['All', ...queueFilters, ...Object.keys(countWorkflowStatuses(documents))];
-  const directions = currentRole === 'receptionist'
-    ? ['All', 'Incoming']
-    : currentRole === 'office'
-      ? ['All', 'Outgoing']
-      : ['All', 'Incoming', 'Outgoing'];
+  const directions = ['All', 'Incoming', 'Outgoing'];
   const priorities = priorityLevels;
 
   const getStatusClass = (status) => getWorkflowStatus(status).toLowerCase().replace(/\s+/g, '-');
@@ -531,9 +531,9 @@ const DocumentList = ({
   };
 
   useEffect(() => {
-    if (!autoOpenCreate) return;
+    if (!autoOpenCreate || !canCreate) return;
     handleOpenForm();
-  }, [autoOpenCreate]);
+  }, [autoOpenCreate, canCreate]);
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -543,7 +543,7 @@ const DocumentList = ({
       const hasExistingAttachment = Boolean(formScannedFiles.length || editDoc?.scannedImageUrl);
       const requiredFields = [
         { key: 'requestedMayorAction', label: 'Mayor requirement', value: formData.requestedMayorAction, when: isOfficeUser && !editDoc },
-        { key: 'documentTypeId', label: 'Document type', value: selectedDocumentTypeId, when: !isOfficeUser },
+        { key: 'documentTypeId', label: 'Document type', value: selectedDocumentTypeId, when: !isInternalEditing },
         { key: 'subject', label: 'Document subject', value: formData.subject },
         {
           key: 'documentTypeOther',
@@ -599,7 +599,10 @@ const DocumentList = ({
             ? (editingDoc.status || getWorkflowStatus(formData.status))
             : getWorkflowStatus(formData.status),
           dateReceived: editingDoc ? editingDoc.dateReceived : formData.dateReceived,
-          documentTypeOther: isOfficeUser
+          documentTypeId: isInternalEditing && editingDoc
+            ? editingDoc.documentTypeId
+            : formData.documentTypeId,
+          documentTypeOther: isInternalEditing
             ? (editingDoc?.documentTypeOther || '')
             : (requiresOtherDocumentType ? formData.documentTypeOther.trim() : ''),
           originOfficeOther: editingDoc
@@ -641,7 +644,8 @@ const DocumentList = ({
             };
 
         if (editingDoc) {
-          await onEdit(payload);
+          const saved = await onEdit(payload);
+          setDetailDoc(prev => (prev?.id && prev.id === saved?.id ? saved : prev));
         } else {
           await onAdd(payload);
         }
@@ -656,11 +660,12 @@ const DocumentList = ({
     });
   };
 
-  const getRegisteredNextOfficeId = (doc) => (
-    doc.mayorRequirement && !waitingForMayor(doc) && !doc.destinationReceiptConfirmed
+  const getRegisteredNextOfficeId = (doc) => {
+    if (waitingForMayor(doc) && doc.currentOfficeId !== mayorsOfficeId) return mayorsOfficeId;
+    return doc.mayorRequirement && !waitingForMayor(doc) && !doc.destinationReceiptConfirmed
       ? doc.requiredDestinationOfficeId || ''
-      : ''
-  );
+      : '';
+  };
 
   const openRouteModal = (doc) => {
     const attempt = sendAttempts.get(doc.id);
@@ -767,6 +772,45 @@ const DocumentList = ({
       // The shared save handler already shows the API error.
     } finally {
       setReceivingDocumentId('');
+    }
+  };
+
+  const handleCompleteDocument = async (doc) => {
+    if (completingDocumentId || !onProcessDocument) return;
+    setCompletingDocumentId(doc.id);
+    try {
+      const saved = await onProcessDocument(doc.id, 'complete_document', '', workflowOperationId());
+      if (saved) setDetailDoc(current => (current?.id === doc.id ? saved : current));
+    } catch {
+      // The shared save handler already shows the API error.
+    } finally {
+      setCompletingDocumentId('');
+    }
+  };
+
+  const handleApproveIntake = async (doc) => {
+    if (verifyingDocumentId || !onVerifyDocument) return;
+    setVerifyingDocumentId(doc.id);
+    try {
+      const saved = await onVerifyDocument(doc.id, 'Approved', '', workflowOperationId());
+      if (saved) setDetailDoc(current => (current?.id === doc.id ? saved : current));
+    } catch {
+      // The shared save handler already shows the API error.
+    } finally {
+      setVerifyingDocumentId('');
+    }
+  };
+
+  const handleReturnToSenderAction = async (doc) => {
+    if (returningDocumentId || !onReturnToSender) return;
+    setReturningDocumentId(doc.id);
+    try {
+      const saved = await onReturnToSender(doc.id);
+      if (saved) setDetailDoc(current => (current?.id === doc.id ? saved : current));
+    } catch {
+      // The shared save handler already shows the API error.
+    } finally {
+      setReturningDocumentId('');
     }
   };
 
@@ -1015,29 +1059,19 @@ const DocumentList = ({
   };
 
   const isApprovalUser = currentRole === 'admin' || currentRole === 'mayor';
-  const canDelete = currentRole === 'admin';
-  const canCreate = currentRole === 'admin' || currentRole === 'receptionist' || isOfficeUser;
-  const canEdit = currentRole === 'admin' || currentRole === 'receptionist';
-  const canManageAttachments = (doc) => canEdit || (
-    isOfficeUser && currentUser?.officeId && doc?.currentOfficeId === currentUser.officeId
-    && getWorkflowStatus(doc) !== 'In Transit'
-  );
+  const canDelete = (doc) => canDeleteByWorkflow(doc, currentUser, transmissions);
+  const canManageAttachments = (doc) => canManageDocumentAttachments(doc, currentUser);
   const canRoute = isApprovalUser || isOfficeUser || currentRole === 'receptionist';
   const canVerify = isApprovalUser;
   const isApprovedForWorkflow = (doc) => (doc.intakeStatus || 'Approved') === 'Approved';
   const waitingForMayor = doc => mayorDecisionPending(doc, documentTypes);
-  const hasConfirmedReturn = doc => doc.currentOfficeId === (doc.originOfficeId || doc.intakeOfficeId)
-    && doc.currentOfficeId === currentUser?.officeId && getWorkflowStatus(doc) !== 'In Transit'
-    && !(doc.sendHistory || []).some(event => event.active) && !getPendingTransmission(doc.id);
-  const canReturnToSender = (doc) => (
-    doc.intakeStatus === 'Rejected'
-    && doc.documentDirection === 'Incoming'
-    && (currentRole === 'admin' || currentRole === 'receptionist')
-    && hasConfirmedReturn(doc)
-  );
+  const hasConfirmedReturn = (doc) => hasConfirmedReturnByWorkflow(doc, currentUser, transmissions);
+  const canReturnToSender = (doc) => canReturnToSenderByWorkflow(doc, currentUser, transmissions);
   const canResubmitDocument = doc => canCreate && hasConfirmedReturn(doc) && (
     doc.intakeStatus === 'Returned to Sender' || (doc.intakeStatus === 'Rejected' && doc.documentDirection !== 'Incoming')
   );
+  const canEditDocument = (doc) => Boolean(doc) && getWorkflowStatus(doc) !== 'Archived'
+    && (canManageDocumentAttachments(doc, currentUser) || canResubmitDocument(doc));
   const canCompleteDocument = doc => currentUser?.officeId && currentUser.officeId === doc.currentOfficeId
     && !destinationReceiptPending(doc) && isApprovedForWorkflow(doc) && transmittableStatuses.includes(getWorkflowStatus(doc))
     && !getPendingTransmission(doc.id) && !(doc.sendHistory || []).some(event => event.active)
@@ -1076,73 +1110,91 @@ const DocumentList = ({
     : 'Register external documents, mayor actions, and office-to-office sending';
   const createButtonLabel = isOfficeUser ? 'Send Document' : (currentRole === 'receptionist' ? 'Register Document' : 'New Document');
 
+  const getMayorRequirementLabel = (doc) => {
+    const labels = {
+      signature: 'Signature required',
+      approval: 'Approval required',
+      information: 'No approval or signature required',
+    };
+    if (doc.requestedMayorAction && labels[doc.requestedMayorAction]) return labels[doc.requestedMayorAction];
+    if (['approval', 'signature'].includes(doc.mayorRequirement)) return labels[doc.mayorRequirement];
+    return '';
+  };
+
   const renderDocumentActions = (doc) => {
     return (
       <div className="workflow-actions">
         {canReceiveTransmission(doc) && (
-          <button className="btn btn-sm btn-success" disabled={Boolean(receivingDocumentId)} onClick={() => handleReceive(doc)}>
+          <button type="button" className="btn btn-sm btn-success" disabled={Boolean(receivingDocumentId)} onClick={() => handleReceive(doc)}>
             <CheckCircle2 size={14} /> {receivingDocumentId === doc.id ? 'Receiving…' : 'Receive document'}
           </button>
         )}
         {canVerify && doc.intakeStatus === 'Pending Review' && doc.currentOfficeId === currentUser?.officeId
           && (doc.mayorRequirement || (doc.timeline && !doc.timeline.some(event => event.action === 'hardware_scan')))
           && !localReceiptPending(doc) && registrationStatuses.includes(getWorkflowStatus(doc)) && (
-          <button className="btn btn-sm btn-success" onClick={() => onVerifyDocument?.(doc.id, 'Approved')}>
-            <CheckCircle2 size={14} /> Approve intake
+          <button type="button" className="btn btn-sm btn-success" disabled={Boolean(verifyingDocumentId)} onClick={() => handleApproveIntake(doc)}>
+            <CheckCircle2 size={14} /> {verifyingDocumentId === doc.id ? 'Approving…' : 'Approve intake'}
           </button>
         )}
         {canApproveMayorAction(doc) && (
-          <button className="btn btn-sm btn-success" onClick={() => openProcessingAction(doc, 'approve_document')}>
+          <button type="button" className="btn btn-sm btn-success" onClick={() => openProcessingAction(doc, 'approve_document')}>
             <CheckCircle2 size={14} /> Approve document
           </button>
         )}
         {canRejectDocument(doc) && (
-          <button className="btn btn-sm btn-danger" onClick={() => openProcessingAction(doc, 'document_rejected')}>
+          <button type="button" className="btn btn-sm btn-danger" onClick={() => openProcessingAction(doc, 'document_rejected')}>
             <X size={14} /> Reject
           </button>
         )}
         {canResubmitDocument(doc) && (
-          <button className="btn btn-sm btn-primary" onClick={() => openProcessingAction(doc, 'document_resubmitted')}>Resubmit corrected document</button>
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => openProcessingAction(doc, 'document_resubmitted')}>Resubmit corrected document</button>
         )}
         {(currentUser?.officeId === doc.currentOfficeId || currentRole === 'admin') && ['Signed', 'Received', 'For Filing', 'Acknowledged', 'Completed'].includes(getWorkflowStatus(doc)) && destinationReceiptPending(doc) && (
           <small>{doc.requiredDestinationOfficeId ? `Awaiting primary receipt from ${getOfficeName(doc.requiredDestinationOfficeId)}.` : 'An Admin must review the receiving office and receipt evidence before closure.'}</small>
         )}
         {currentRole === 'admin' && !doc.requiredDestinationOfficeId && isApprovedForWorkflow(doc)
           && [...transmittableStatuses, 'Completed'].includes(getWorkflowStatus(doc)) && (
-          <button className="btn btn-sm btn-secondary" onClick={() => openProcessingAction(doc, 'review_historical_receipt')}>
+          <button type="button" className="btn btn-sm btn-secondary" onClick={() => openProcessingAction(doc, 'review_historical_receipt')}>
             Review historical receipt
           </button>
         )}
         {canCompleteDocument(doc) && (
-          <button className="btn btn-sm btn-success" onClick={() => onProcessDocument(doc.id, 'complete_document')}>Complete processing</button>
+          <button type="button" className="btn btn-sm btn-success" disabled={Boolean(completingDocumentId)} onClick={() => handleCompleteDocument(doc)}>
+            {completingDocumentId === doc.id ? 'Completing…' : 'Complete processing'}
+          </button>
         )}
         {canReturnToSender(doc) && (
-          <button className="btn btn-sm btn-secondary" onClick={() => onReturnToSender?.(doc.id)}>
-            <Inbox size={14} /> Return to Sender
+          <button type="button" className="btn btn-sm btn-secondary" disabled={Boolean(returningDocumentId)} onClick={() => handleReturnToSenderAction(doc)}>
+            <Inbox size={14} /> {returningDocumentId === doc.id ? 'Returning…' : 'Return to Sender'}
           </button>
         )}
         {canRouteDocument(doc) && (
-          <button className="btn btn-sm btn-primary" onClick={() => openRouteModal(doc)}>
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => openRouteModal(doc)}>
             <Send size={14} /> Send
           </button>
         )}
+        {canEditDocument(doc) && (
+          <button type="button" className="btn btn-sm btn-secondary" onClick={() => handleOpenForm(doc)}>
+            <Edit2 size={14} /> Edit / Attach file
+          </button>
+        )}
         {canTakeDocumentAction(doc) && (
-          <button className="btn btn-sm btn-secondary" onClick={() => openProcessingAction(doc, 'action_note')}>
+          <button type="button" className="btn btn-sm btn-secondary" onClick={() => openProcessingAction(doc, 'action_note')}>
             <MessageSquare size={14} /> Add Action
           </button>
         )}
         {canSignDocument(doc) && (
-          <button className="btn btn-sm btn-success" onClick={() => openProcessingAction(doc, 'sign_document')}>
+          <button type="button" className="btn btn-sm btn-success" onClick={() => openProcessingAction(doc, 'sign_document')}>
             <CheckCircle2 size={14} /> Mark as signed
           </button>
         )}
         {canAcknowledgeDocument(doc) && (
-          <button className="btn btn-sm btn-success" onClick={() => openProcessingAction(doc, 'acknowledge_document')}>
+          <button type="button" className="btn btn-sm btn-success" onClick={() => openProcessingAction(doc, 'acknowledge_document')}>
             <CheckCircle2 size={14} /> Acknowledge
           </button>
         )}
         {canArchiveDocument(doc) && (
-          <button className="btn btn-sm btn-secondary" onClick={() => onArchiveDocument(doc.id)}>
+          <button type="button" className="btn btn-sm btn-secondary" onClick={() => onArchiveDocument(doc.id)}>
             <Archive size={14} /> Archive
           </button>
         )}
@@ -1150,20 +1202,23 @@ const DocumentList = ({
     );
   };
 
-  const renderHandoffSummary = (doc) => (
-    <DocumentHandoffSummary
-      doc={doc}
-      badge={getTableStatusDisplay(doc)}
-      officeId={currentUser?.officeId}
-      getOfficeName={getOfficeName}
-      transmissions={transmissions}
-      trackingOnly={isOfficeReadOnlyTracking(doc, currentUser, transmissions.some(item =>
-        item.documentId === doc.id && item.fromOfficeId === currentUser?.officeId))}
-    >
-      {doc.requestedMayorAction && <p>Mayor requirement · {({ signature: 'Signature required', approval: 'Approval required', information: 'No approval or signature required' })[doc.requestedMayorAction]}</p>}
-      {renderDocumentActions(doc)}
-    </DocumentHandoffSummary>
-  );
+  const renderHandoffSummary = (doc) => {
+    const mayorLabel = getMayorRequirementLabel(doc);
+    return (
+      <DocumentHandoffSummary
+        doc={doc}
+        badge={getTableStatusDisplay(doc)}
+        officeId={currentUser?.officeId}
+        getOfficeName={getOfficeName}
+        transmissions={transmissions}
+        trackingOnly={isOfficeReadOnlyTracking(doc, currentUser, transmissions.some(item =>
+          item.documentId === doc.id && item.fromOfficeId === currentUser?.officeId))}
+      >
+        {mayorLabel && <p>Mayor requirement · {mayorLabel}</p>}
+        {renderDocumentActions(doc)}
+      </DocumentHandoffSummary>
+    );
+  };
 
   return (
     <>
@@ -1177,7 +1232,7 @@ const DocumentList = ({
             </div>
             {canCreate && (
               <div className="page-header-actions page-header-actions--inline">
-                <button className="btn btn-primary" onClick={() => handleOpenForm()}>
+                <button type="button" className="btn btn-primary" onClick={() => handleOpenForm()}>
                   <Plus size={16} /> {createButtonLabel}
                 </button>
               </div>
@@ -1253,204 +1308,52 @@ const DocumentList = ({
           </thead>
           <tbody>
             {paginatedDocs.length > 0 ? paginatedDocs.map(doc => {
-              const isExpanded = expandedRow === doc.id;
-              const files = getDocumentFiles(doc);
-              const timeline = getTimeline(doc);
               const tableStatus = getTableStatusDisplay(doc);
 
               return (
-                <React.Fragment key={doc.id}>
-                  <tr
-                    className="clickable-row"
-                    aria-label="Open document details"
-                    onClick={() => setDetailDoc(doc)}
-                  >
-                    <td data-label="Document">
-                      <div className="document-row-heading">
-                        {doc.priorityLevel === 'urgent' && <span className="document-row-priority" role="img" aria-label="Urgent" title="Urgent">!</span>}
-                        <strong>{doc.subject}</strong>
-                        <small className="doc-reference">{doc.trackingNumber}</small>
-                      </div>
-                    </td>
-                    <td data-label="Holding office">{doc.currentOfficeId ? getOfficeName(doc.currentOfficeId) : 'Unrecorded'}</td>
-                    <td data-label="Status"><span className={`status-badge ${tableStatus.className}`}>{tableStatus.label}</span></td>
-                    <td data-label="Last updated">{formatDateTime(doc.updatedAt || doc.createdAt || doc.dateReceived)}</td>
-                    <td className="documents-col-actions">
-                      <div className={isOfficeUser ? "documents-actions-wrap office-receipt-actions" : "documents-actions-wrap"}>
-                        <button className="btn-icon" title="Open details" aria-label={`Open details for ${doc.subject} (${doc.trackingNumber || doc.id})`} onClick={(e) => { e.stopPropagation(); setDetailDoc(doc); }}>
-                          <Eye size={14} />
+                <tr
+                  key={doc.id}
+                  className="clickable-row"
+                  aria-label="Open document details"
+                  onClick={() => setDetailDoc(doc)}
+                >
+                  <td data-label="Document">
+                    <div className="document-row-heading">
+                      {doc.priorityLevel === 'urgent' && <span className="document-row-priority" role="img" aria-label="Urgent" title="Urgent">!</span>}
+                      <strong>{doc.subject}</strong>
+                      <small className="doc-reference">{doc.trackingNumber}</small>
+                    </div>
+                  </td>
+                  <td data-label="Holding office">{doc.currentOfficeId ? getOfficeName(doc.currentOfficeId) : 'Unrecorded'}</td>
+                  <td data-label="Status"><span className={`status-badge ${tableStatus.className}`}>{tableStatus.label}</span></td>
+                  <td data-label="Last updated">{formatDateTime(doc.updatedAt || doc.createdAt || doc.dateReceived)}</td>
+                  <td className="documents-col-actions">
+                    <div className={isOfficeUser ? "documents-actions-wrap office-receipt-actions" : "documents-actions-wrap"}>
+                      <button type="button" className="btn-icon" title="Open details" aria-label={`Open details for ${doc.subject} (${doc.trackingNumber || doc.id})`} onClick={(e) => { e.stopPropagation(); setDetailDoc(doc); }}>
+                        <Eye size={14} />
+                      </button>
+                      {canReceiveTransmission(doc) && (
+                        <button type="button" className="btn btn-sm btn-success" disabled={Boolean(receivingDocumentId)} onClick={(e) => { e.stopPropagation(); handleReceive(doc); }}>
+                          <CheckCircle2 size={14} /> {receivingDocumentId === doc.id ? 'Receiving…' : 'Receive'}
                         </button>
-                        {canReceiveTransmission(doc) && (
-                          <button className="btn btn-sm btn-success" disabled={Boolean(receivingDocumentId)} onClick={(e) => { e.stopPropagation(); handleReceive(doc); }}>
-                            <CheckCircle2 size={14} /> {receivingDocumentId === doc.id ? 'Receiving…' : 'Receive'}
-                          </button>
-                        )}
-                        {isOfficeUser && !canReceiveTransmission(doc) && (doc.sendHistory || []).filter(event => event.toOfficeId === currentUser?.officeId && !event.cancelledAt).at(-1)?.receivedBy && (
-                          <span className="receipt-confirmed" role="status">Received</span>
-                        )}
-                        {(canEdit || canResubmitDocument(doc)) && (
-                          <button className="btn-icon" title="Edit" aria-label={`Edit ${doc.subject} (${doc.trackingNumber || doc.id})`} onClick={(e) => { e.stopPropagation(); handleOpenForm(doc); }}>
-                            <Edit2 size={14} />
-                          </button>
-                        )}
-                        {canDelete && (
-                          <button className="btn-icon" title="Delete" onClick={(e) => { e.stopPropagation(); onDelete(doc.id); }}
-                            style={{ color: 'var(--danger)' }}>
-                            <Trash2 size={14} />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-
-                  {isExpanded && (
-                    <tr>
-                      <td colSpan="5" style={{ padding: '1rem 1.5rem', background: 'var(--bg-elevated)' }}>
-                        {renderHandoffSummary(doc)}
-
-                        {/* Phase 4 — Route Progress Stepper */}
-                        {renderDeliveryStatus(doc)}
-                        {!getDeliveryRecipients(doc).length && Array.isArray(doc.routePlan) && doc.routePlan.length > 1 && (
-                          <div style={{
-                            margin: '0.75rem 0 1rem',
-                            padding: '0.85rem 1.1rem',
-                            background: 'var(--surface-2)',
-                            borderRadius: '10px',
-                            border: '1px solid var(--border)',
-                          }}>
-                            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '0.6rem' }}>
-                              Route Progress
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.25rem' }}>
-                              {doc.routePlan.map((officeId, idx) => {
-                                const isCurrent = idx === (doc.routeStep ?? 0);
-                                const isDone = idx < (doc.routeStep ?? 0);
-                                const officeName = getOfficeName(officeId);
-                                return (
-                                  <React.Fragment key={officeId + idx}>
-                                    <div style={{
-                                      display: 'flex', alignItems: 'center', gap: '0.3rem',
-                                      padding: '0.3rem 0.65rem',
-                                      borderRadius: '999px',
-                                      fontSize: '0.78rem',
-                                      fontWeight: isCurrent ? 700 : 500,
-                                      background: isCurrent
-                                        ? 'var(--primary)'
-                                        : isDone
-                                          ? 'color-mix(in srgb, var(--success) 15%, transparent)'
-                                          : 'var(--surface)',
-                                      color: isCurrent
-                                        ? 'white'
-                                        : isDone
-                                          ? 'var(--success)'
-                                          : 'var(--text-muted)',
-                                      border: isCurrent
-                                        ? 'none'
-                                        : `1px solid ${isDone ? 'var(--success)' : 'var(--border)'}`,
-                                    }}>
-                                      {isDone && <CheckCircle2 size={11} />}
-                                      {isCurrent && <MapPin size={11} />}
-                                      {officeName}
-                                    </div>
-                                    {idx < doc.routePlan.length - 1 && (
-                                      <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem' }}>›</span>
-                                    )}
-                                  </React.Fragment>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-
-                        <div className="document-detail-grid">
-                          <div className="document-detail-section">
-                            <h4><User size={14} /> Sender and Metadata</h4>
-                            <div className="detail-pair"><span>Sender</span><strong>{doc.senderName || '-'}</strong></div>
-                            <div className="detail-pair"><span>Contact</span><strong>{doc.senderContact || '-'}</strong></div>
-                            <div className="detail-pair"><span>Email</span><strong>{doc.senderEmail || '-'}</strong></div>
-                            <div className="detail-pair"><span>Remarks</span><strong>{doc.remarks || '-'}</strong></div>
-                          </div>
-
-                          <div className="document-detail-section">
-                            <h4><MapPin size={14} /> Location</h4>
-                            <div className="detail-pair"><span>Origin</span><strong>{getOriginOfficeLabel(doc)}</strong></div>
-                            <div className="detail-pair"><span>Current</span><strong>{getCurrentLocation(doc, true)}</strong></div>
-                            <div className="detail-pair"><span>Destination office</span><strong>{getDestinationOfficeLabel(doc)}</strong></div>
-                          </div>
-
-                          <div className="document-detail-section">
-                            <h4><Paperclip size={14} /> Scanned Files</h4>
-                            {files.length ? (
-                              <div className="attachment-list">
-                                {files.map(file => (
-                                  <div key={file.id} className="attachment-item">
-                                    <button type="button" className="attachment-link" onClick={() => openPreview(file, doc)}>
-                                      <Eye size={14} />
-                                      <span>{file.name}</span>
-                                    </button>
-                                    <select
-                                      className="attachment-format-select"
-                                      value={downloadFormats[file.id] || 'original'}
-                                      onChange={e => setDownloadFormats(prev => ({ ...prev, [file.id]: e.target.value }))}
-                                      aria-label={`Download format for ${file.name}`} title="Choose download format"
-                                    >
-                                      <option value="original">Original</option>
-                                      <option value="pdf">PDF</option>
-                                      <option value="png">PNG</option>
-                                      <option value="jpeg">JPG</option>
-                                    </select>
-                                    <button type="button" className="attachment-download" onClick={() => handleAttachmentDownload(file)} title="Download scanned file">
-                                      <Download size={14} />
-                                      {(downloadFormats[file.id] || 'original') === 'pdf'
-                                        ? ' PDF'
-                                        : (downloadFormats[file.id] || 'original') === 'jpeg'
-                                          ? ' JPEG'
-                                          : (downloadFormats[file.id] || 'original') === 'png'
-                                            ? ' PNG'
-                                            : ''}
-                                    </button>
-                                    {canManageAttachments(doc) && (
-                                      <button
-                                        type="button"
-                                        className="attachment-remove"
-                                        onClick={() => handleRemoveAttachment(doc, file.id)}
-                                        title="Remove scanned file"
-                                      >
-                                        <Trash2 size={14} />
-                                      </button>
-                                    )}
-                                  </div>
-                                ))}
-                              </div>
-                            ) : (
-                              <p className="detail-empty">No scanned file attached yet.</p>
-                            )}
-                          </div>
-
-                          <div className="document-detail-section document-timeline-section">
-                            <h4><History size={14} /> Document Timeline</h4>
-                            <div className="timeline-compact">
-                              {timeline.map(event => (
-                                <div key={event.id} className="timeline-compact-item">
-                                  <span className="timeline-compact-dot"></span>
-                                  <div>
-                                    <strong>{event.label}</strong>
-                                    <p>{event.details}</p>
-                                    <small>
-                                      {formatDateTime(event.timestamp)}
-                                      {event.userId ? ` - ${getUserFullName(event.userId)}` : ''}
-                                      {event.officeId ? ` - ${getOfficeName(event.officeId)}` : ''}
-                                    </small>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-                      </td>
-                    </tr>
-                  )}
-                </React.Fragment>
+                      )}
+                      {isOfficeUser && !canReceiveTransmission(doc) && (doc.sendHistory || []).filter(event => event.toOfficeId === currentUser?.officeId && !event.cancelledAt).at(-1)?.receivedBy && (
+                        <span className="receipt-confirmed" role="status">Received</span>
+                      )}
+                      {canEditDocument(doc) && (
+                        <button type="button" className="btn-icon" title="Edit" aria-label={`Edit ${doc.subject} (${doc.trackingNumber || doc.id})`} onClick={(e) => { e.stopPropagation(); handleOpenForm(doc); }}>
+                          <Edit2 size={14} />
+                        </button>
+                      )}
+                      {canDelete(doc) && (
+                        <button type="button" className="btn-icon" title="Delete" aria-label={`Delete ${doc.subject} (${doc.trackingNumber || doc.id})`} onClick={(e) => { e.stopPropagation(); onDelete(doc.id); }}
+                          style={{ color: 'var(--danger)' }}>
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
               );
             }) : (
               <tr>
@@ -1524,12 +1427,12 @@ const DocumentList = ({
                     {doc.trackingNumber && <><TrackingNumberCopy key={doc.trackingNumber} number={doc.trackingNumber} /> - </>}{getDocumentTypeLabel(doc)}
                   </p>
                 </div>
-                <button className="btn-icon" aria-label="Close document details" onClick={closeDetail}><X size={18} /></button>
+                <button type="button" className="btn-icon" aria-label="Close document details" onClick={closeDetail}><X size={18} /></button>
               </div>
               <div className="modal-body">
                 {(detailLoading || detailError) && <div role="status" className="page-content-alert">
                   {detailLoading ? 'Loading scans and history…' : detailError}
-                  {detailError && <button onClick={() => setDetailRetry((value) => value + 1)}>Retry</button>}
+                  {detailError && <button type="button" onClick={() => setDetailRetry((value) => value + 1)}>Retry</button>}
                 </div>}
 
                 {renderHandoffSummary(doc)}
@@ -1633,7 +1536,7 @@ const DocumentList = ({
                     <h4><MessageSquare size={14} /> Sender Notification Outbox</h4>
                     {!smsReady && !smsLoading && !smsError && <p className="detail-empty">SMS delivery is paused until configured and enabled.</p>}
                     {smsLoading && <p className="detail-empty" role="status">Loading sender updates…</p>}
-                    {smsError && <p className="form-field-error" role="alert">{smsError} <button className="btn btn-sm btn-secondary" onClick={() => setSmsRetry(value => value + 1)}>Retry history</button></p>}
+                    {smsError && <p className="form-field-error" role="alert">{smsError} <button type="button" className="btn btn-sm btn-secondary" onClick={() => setSmsRetry(value => value + 1)}>Retry history</button></p>}
                     {senderOutbox.length ? (
                       <div className="sender-notification-list">
                         {senderOutbox.map(item => (
@@ -1647,7 +1550,7 @@ const DocumentList = ({
                               {item.deliveredAt && <small>Delivered: {formatDateTime(item.deliveredAt)}</small>}
                             </div>
                             {smsReady && ['Admin', 'Receptionist'].includes(currentUser?.role) && item.canRetry && (
-                              <button className="btn btn-sm btn-secondary" disabled={!!smsSending} onClick={() => requeueSms(item.id)}>
+                              <button type="button" className="btn btn-sm btn-secondary" disabled={!!smsSending} onClick={() => requeueSms(item.id)}>
                                 <Send size={13} /> Requeue
                               </button>
                             )}
@@ -1681,7 +1584,7 @@ const DocumentList = ({
                   ? 'Edit document'
                   : (isOfficeUser ? 'Send document' : 'Register document')}
               </h2>
-              <button className="btn-icon" aria-label="Close document form" disabled={isSavingDocument} onClick={() => setShowForm(false)}><X size={18} /></button>
+              <button type="button" className="btn-icon" aria-label="Close document form" disabled={isSavingDocument} onClick={() => setShowForm(false)}><X size={18} /></button>
             </div>
             <form onSubmit={handleSubmit} aria-busy={isSavingDocument} noValidate>
               <div className="modal-body">
@@ -1691,7 +1594,7 @@ const DocumentList = ({
                 <RegistrationFields id={formId} values={formData} errors={documentFormErrors}
                   offices={offices} origin={currentUser?.officeId || formData.currentOfficeId} mayor={mayorsOfficeId}
                   documentTypes={documentTypes} isOtherType={requiresOtherDocumentType}
-                  internal={isOfficeUser} chooseDirection={currentRole === 'admin'}
+                  internal={isInternalEditing} chooseDirection={currentRole === 'admin'}
                   edit={Boolean(editDoc)} showNotifySender={!isOfficeUser}
                   onChange={(field, value) => {
                     setFormData(prev => ({ ...prev, [field]: value }));
@@ -1742,7 +1645,7 @@ const DocumentList = ({
                     {doc.trackingNumber} - {doc.subject}
                   </p>
                 </div>
-                <button className="btn-icon" aria-label="Close document action" disabled={isProcessing} onClick={close}><X size={18} /></button>
+                <button type="button" className="btn-icon" aria-label="Close document action" disabled={isProcessing} onClick={close}><X size={18} /></button>
               </div>
               <form onSubmit={handleProcessingSubmit} aria-busy={isProcessing} noValidate>
                 <div className="modal-body">
@@ -1758,7 +1661,7 @@ const DocumentList = ({
                   </div>
                   <div className="form-group">
                     <label htmlFor={`${formId}-action-note`} className="form-label">{config.field || (config.required ? 'Action Note' : 'Remarks')}</label>
-                    <textarea readOnly={isProcessing || Boolean(recovery)} required={Boolean(config?.required)} id={`${formId}-action-note`} aria-describedby={`${formId}-action-note-hint${processingError ? ` ${formId}-action-note-error` : ''}`} aria-invalid={config.required && !processingNote.trim() && Boolean(processingError)}
+                    <textarea readOnly={isProcessing || Boolean(recovery)} required={Boolean(config?.required)} id={`${formId}-action-note`} aria-describedby={`${formId}-action-note-hint${processingError ? ` ${formId}-action-note-error` : ''}`} aria-invalid={config.required && !processingNote.trim() && Boolean(processingError) ? 'true' : 'false'}
                       className={`form-input${processingError ? ' is-invalid' : ''}`}
                       value={processingNote}
                       onChange={e => {
@@ -1818,7 +1721,7 @@ const DocumentList = ({
                   <label htmlFor={`${formId}-route-custody`} className="form-label">Destination office <span className="required-mark">*</span></label>
                   <select id={`${formId}-route-custody`} className="form-select" required
                     value={sendCustodyOfficeId} disabled={isSendingDocument || Boolean(routeAttempt)}
-                    aria-invalid={Boolean(routeError && !sendCustodyOfficeId)}
+                    aria-invalid={routeError && !sendCustodyOfficeId ? 'true' : 'false'}
                     aria-describedby={`${formId}-route-custody-hint${routeError ? ` ${formId}-route-error` : ''}`}
                     onChange={event => {
                       setSendCustodyOfficeId(event.target.value);

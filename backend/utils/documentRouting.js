@@ -48,13 +48,21 @@ const canArchiveDocument = ({ status, completedAt, scannedFiles, scannedImageUrl
   && !(Array.isArray(sendQueue) && sendQueue.some(Boolean))
 );
 
-const buildResubmissionUpdates = () => ({
-  intakeStatus: 'Pending Review',
-  verifiedBy: '',
-  verifiedAt: '',
-  rejectionReason: '',
-  mayorApprovalCleared: false,
-});
+const buildResubmissionUpdates = (doc = null) => {
+  const currentStatus = doc?.status === 'For Signature' ? 'For Signing' : doc?.status;
+  return {
+    intakeStatus: doc?.mayorRequirement ? 'Approved' : 'Pending Review',
+    verifiedBy: '',
+    verifiedAt: '',
+    rejectionReason: '',
+    mayorApprovalCleared: false,
+    ...(doc ? {
+      status: doc.mayorRequirement === 'signature'
+        ? 'For Signing'
+        : (currentStatus === 'Returned to Sender' || !currentStatus ? 'Received' : currentStatus),
+    } : {}),
+  };
+};
 
 const buildInitialOfficeRoute = ({
   originOfficeId,

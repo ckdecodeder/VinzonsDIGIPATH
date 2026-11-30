@@ -14,6 +14,7 @@ export function getDocumentNextAction(doc, user, transmissions = [], documentTyp
   if (canArchiveDocument(doc, user)) return 'Archive final copy';
   if (doc.currentOfficeId !== user.officeId) return '';
   if (['Rejected', 'Returned to Sender'].includes(doc.intakeStatus)) {
+    if (transmissions.some(t => t.documentId === doc.id && !t.receivedBy)) return '';
     if (doc.currentOfficeId !== (doc.originOfficeId || doc.intakeOfficeId || doc.currentOfficeId)) return '';
     if (doc.intakeStatus === 'Rejected' && doc.documentDirection === 'Incoming') {
       return ['Admin', 'Receptionist'].includes(user.role) ? 'Return to sender' : '';
@@ -35,7 +36,8 @@ export function getDocumentNextAction(doc, user, transmissions = [], documentTyp
   if (['Admin', 'Mayor'].includes(user.role)) return 'Send document';
   if (mayorDecisionPending(doc, documentTypes)) return '';
   if (user.role === 'Office' && !['Signed', 'Acknowledged'].includes(status)) return 'Send document';
-  return !destinationReceiptPending(doc) && !(doc.sendQueue || []).some(Boolean) ? 'Complete processing' : '';
+  if (!destinationReceiptPending(doc) && !(doc.sendQueue || []).some(Boolean)) return 'Complete processing';
+  return user.role === 'Receptionist' && !(doc.sendQueue || []).some(Boolean) ? 'Send document' : '';
 }
 
 export function matchesQueue(doc, filter, user, transmissions = [], documentTypes = []) {

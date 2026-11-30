@@ -4,6 +4,14 @@ import { dismissalKey, pendingOfficeReceipt, readDismissals, resolveNotification
 import { getDocumentHandoff } from './documentHandoff.js';
 import { saveWorkflowAction } from './workflowAction.js';
 import { createSubmissionGate } from './submissionGate.js';
+import {
+  canDeleteDocument,
+  canManageDocumentAttachments,
+  canReturnToSender,
+  hasConfirmedReturn,
+  isInternalDocument,
+} from './documentActionRules.js';
+import { getProcessActionToastMessage } from './actionToastMessages.js';
 
 const user = { id: 'clerk', role: 'Office', officeId: 'records' };
 const delivery = { id: 'delivery', documentId: 'doc', fromOfficeId: 'reception', toOfficeId: 'records' };
@@ -96,4 +104,64 @@ test('each workflow form reconciles a lost reply against its exact actor, operat
     await assert.rejects(saveWorkflowAction(active, { save: async () => { throw Object.assign(new Error('denied'), { status: 403 }); },
       read: assert.fail }), /denied/);
   }
+});
+
+test('attachment management allows holding Mayor and Admin while blocking archived or in-transit records', () => {
+  const mayor = { id: 'm1', role: 'Mayor', officeId: 'OFF-001' };
+  const admin = { id: 'a1', role: 'Admin', officeId: 'OFF-002' };
+  const receptionist = { id: 'r1', role: 'Receptionist', officeId: 'OFF-002' };
+  const office = { id: 'o1', role: 'Office', officeId: 'OFF-008' };
+
+  assert.equal(canManageDocumentAttachments({ status: 'For Signing', currentOfficeId: 'OFF-001' }, mayor), true);
+  assert.equal(canManageDocumentAttachments({ status: 'Signed', currentOfficeId: 'OFF-001' }, mayor), true);
+  assert.equal(canManageDocumentAttachments({ status: 'Received', currentOfficeId: 'OFF-008' }, mayor), false);
+  assert.equal(canManageDocumentAttachments({ status: 'In Transit', currentOfficeId: 'OFF-001' }, mayor), false);
+  assert.equal(canManageDocumentAttachments({ status: 'Archived', currentOfficeId: 'OFF-001' }, mayor), false);
+
+  assert.equal(canManageDocumentAttachments({ status: 'In Transit', currentOfficeId: 'OFF-008' }, admin), true);
+  assert.equal(canManageDocumentAttachments({ status: 'Archived', currentOfficeId: 'OFF-002' }, admin), false);
+
+  assert.equal(canManageDocumentAttachments({ status: 'Received', currentOfficeId: 'OFF-002' }, receptionist), true);
+  assert.equal(canManageDocumentAttachments({ status: 'In Transit', currentOfficeId: 'OFF-002' }, receptionist), false);
+  assert.equal(canManageDocumentAttachments({ status: 'Received', currentOfficeId: 'OFF-008' }, office), true);
+  assert.equal(canManageDocumentAttachments({ status: 'In Transit', currentOfficeId: 'OFF-008' }, office), false);
+  assert.equal(isInternalDocument({ documentTypeId: 'DT-INTERNAL' }, false), true);
+  assert.equal(isInternalDocument({ documentTypeId: 'DT-001' }, false), false);
+  assert.equal(isInternalDocument(null, true), true);
+});
+
+test('document deletion blocks archived and received records while allowing unreceived drafts for Admin', () => {
+  const admin = { id: 'a1', role: 'Admin', officeId: 'OFF-001' };
+  const mayor = { id: 'm1', role: 'Mayor', officeId: 'OFF-001' };
+  const draft = { id: 'DOC-1', status: 'Received', sendHistory: [] };
+
+  assert.equal(canDeleteDocument(draft, admin, []), true);
+  assert.equal(canDeleteDocument(draft, mayor, []), false);
+  assert.equal(canDeleteDocument({ ...draft, status: 'Archived' }, admin, []), false);
+  assert.equal(canDeleteDocument({ ...draft, status: 'Completed' }, admin, []), false);
+  assert.equal(canDeleteDocument({ ...draft, localReceiptConfirmed: true }, admin, []), false);
+  assert.equal(canDeleteDocument({ ...draft, destinationReceiptConfirmed: true }, admin, []), false);
+  assert.equal(canDeleteDocument(draft, admin, [{ documentId: 'DOC-1', receivedBy: null }]), true);
+  assert.equal(canDeleteDocument(draft, admin, [{ documentId: 'DOC-1', receivedBy: 'U-2' }]), false);
+  assert.equal(canDeleteDocument({ ...draft, sendHistory: [{ receivedBy: 'U-2' }] }, admin, []), false);
+});
+
+test('return to sender requires confirmed return receipt at the originating office', () => {
+  const receptionist = { id: 'r1', role: 'Receptionist', officeId: 'OFF-REC' };
+  const office = { id: 'o1', role: 'Office', officeId: 'OFF-REC' };
+  const rejectedIncoming = {
+    id: 'DOC-2', intakeStatus: 'Rejected', documentDirection: 'Incoming',
+    originOfficeId: 'OFF-REC', currentOfficeId: 'OFF-REC', status: 'Received', sendHistory: [],
+  };
+
+  assert.equal(hasConfirmedReturn(rejectedIncoming, receptionist, []), true);
+  assert.equal(canReturnToSender(rejectedIncoming, receptionist, []), true);
+  assert.equal(canReturnToSender(rejectedIncoming, office, []), false);
+  assert.equal(canReturnToSender({ ...rejectedIncoming, status: 'In Transit' }, receptionist, []), false);
+  assert.equal(canReturnToSender({ ...rejectedIncoming, currentOfficeId: 'OFF-MAYOR' }, receptionist, []), false);
+  assert.equal(canReturnToSender({ ...rejectedIncoming, sendHistory: [{ active: true }] }, receptionist, []), false);
+  assert.equal(canReturnToSender(rejectedIncoming, receptionist, [{ documentId: 'DOC-2', receivedBy: null }]), false);
+  assert.equal(canReturnToSender({ ...rejectedIncoming, documentDirection: 'Outgoing' }, receptionist, []), false);
+  assert.equal(getProcessActionToastMessage('complete_document'), 'Processing completed');
+  assert.equal(getProcessActionToastMessage('review_historical_receipt'), 'Historical receipt recorded');
 });

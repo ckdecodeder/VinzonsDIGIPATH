@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { getSendRecipients, confirmsDocumentSend, sendDocumentWithRecovery } from './documentSend.js';
 import { createSubmissionGate } from './submissionGate.js';
 import { validateRequiredFields } from './formValidation.js';
-import { mayorDecisionPending } from './documentActionRules.js';
+import { isInternalDocument, mayorDecisionPending } from './documentActionRules.js';
 
 const offices = ['SOURCE', 'COPY', 'CUSTODY'].map(id => ({ id }));
 const before = { id: 'DOC', currentOfficeId: 'SOURCE', sendHistory: [{ id: 'OLD' }] };
@@ -22,12 +22,12 @@ test('Office registration submits without a type while external Others requires 
   const source = fs.readFileSync(new URL('../pages/DocumentList.jsx', import.meta.url), 'utf8');
   const selection = source.slice(source.indexOf('  const selectedDocumentType'), source.indexOf('  const [attachmentFile'));
   const submit = source.slice(source.indexOf('  const handleSubmit'), source.indexOf('  const openRouteModal'));
-  const run = async (role, documentTypeId, documentTypeOther = '') => {
-    const state = {};
+  const run = async (role, documentTypeId, documentTypeOther = '', editDoc = null) => {
+    const state = { detailDoc: editDoc };
     const noop = () => {};
     const context = vm.createContext({
-      isOfficeUser: role === 'Office', currentUser: { role, officeId: 'SOURCE' }, editDoc: null, offices,
-      documentTypes: [{ id: 'OTHER', category: 'Others' }],
+      isOfficeUser: role === 'Office', currentUser: { role, officeId: 'SOURCE' }, editDoc, offices,
+      documentTypes: [{ id: 'OTHER', category: 'Others' }], isInternalDocument,
       formData: {
         requestedMayorAction: 'approval', subject: 'Fictional memo', senderName: 'Fixture',
         destinationOfficeId: 'CUSTODY', documentTypeId, documentTypeOther, originOfficeOther: '',
@@ -36,8 +36,11 @@ test('Office registration submits without a type while external Others requires 
       documentSubmitGate: { current: createSubmissionGate() }, validateRequiredFields,
       focusFormError: noop, setDocumentFormErrors: noop, getWorkflowStatus: () => 'Received',
       setDocumentFormErrorSummary: message => { state.summary = message; },
+      setDetailDoc: update => { state.detailDoc = typeof update === 'function' ? update(state.detailDoc) : update; },
       setShowForm: noop, setEditDoc: noop, setAttachmentFile: noop, setFormScannedFiles: noop,
-      onAdd: payload => { state.payload = payload; }, event: { preventDefault: noop },
+      onAdd: payload => { state.payload = payload; },
+      onEdit: payload => { state.payload = payload; return { ...payload, updatedAt: '2026-12-01T00:00:00Z' }; },
+      event: { preventDefault: noop },
     });
     await vm.runInContext(selection + submit + '\nhandleSubmit(event);', context);
     return state;
@@ -51,6 +54,18 @@ test('Office registration submits without a type while external Others requires 
   assert.match((await run('Receptionist', 'OTHER')).summary, /Specify document type/);
   assert.equal((await run('Receptionist', 'OTHER', ' Custom memo ')).payload.documentTypeOther, 'Custom memo');
   assert.equal((await run('Receptionist', 'STALE')).summary, 'Please complete the required fields: Document type.');
+
+  const internalDoc = {
+    id: 'DOC-INT', documentDirection: 'Outgoing', status: 'Received', dateReceived: '2026-12-01',
+    documentTypeId: 'DT-INTERNAL', documentTypeOther: '', originOfficeId: 'SOURCE', currentOfficeId: 'SOURCE',
+    destinationOfficeId: 'CUSTODY',
+  };
+  for (const role of ['Admin', 'Receptionist']) {
+    const edited = await run(role, 'DT-INTERNAL', '', internalDoc);
+    assert.equal(edited.summary, '');
+    assert.equal(edited.payload.documentTypeId, 'DT-INTERNAL');
+    assert.equal(edited.detailDoc.updatedAt, '2026-12-01T00:00:00Z');
+  }
 });
 
 test('custody is explicit, independent of directory and copy-selection order', () => {
@@ -121,11 +136,11 @@ test('missing confirmation is treated as unknown instead of silently closing the
   assert.equal(result.status, 'unknown');
 });
 
-function routeFormHarness(send, read, sendAttempts = new Map()) {
+function routeFormHarness(send, read, sendAttempts = new Map(), { officeList = offices, mayorsOfficeId = 'MAYOR' } = {}) {
   const source = fs.readFileSync(new URL('../pages/DocumentList.jsx', import.meta.url), 'utf8');
   const state = { routeDoc: null, routeAttempt: null, routeError: '', sendCustodyOfficeId: '', sendCopyOfficeIds: [], isSendingDocument: false, detailDoc: before };
   const reconciled = [];
-  const context = vm.createContext({ ...state, module: { exports: {} }, sendAttempts, offices,
+  const context = vm.createContext({ ...state, module: { exports: {} }, sendAttempts, offices: officeList, mayorsOfficeId,
     currentUser: { id: 'USER' }, routeFormRef: { current: {} },
     routeSubmitGate: { current: createSubmissionGate(value => { context.isSendingDocument = value; }) },
     sendDocument: send, documentService: { getById: read },
@@ -137,12 +152,30 @@ function routeFormHarness(send, read, sendAttempts = new Map()) {
     context[`set${name[0].toUpperCase()}${name.slice(1)}`] = value => { context[name] = typeof value === 'function' ? value(context[name]) : value; };
   }
   vm.runInContext(source.slice(source.indexOf('  const getRegisteredNextOfficeId'), source.indexOf('  const handleReceive'))
-    + '\nmodule.exports = { openRouteModal, handleRouteSubmit, closeRouteModal, checkRouteSendStatus };', context);
+    + '\nmodule.exports = { getRegisteredNextOfficeId, openRouteModal, handleRouteSubmit, closeRouteModal, checkRouteSendStatus };', context);
   return { ...context.module.exports, state: context, reconciled, sendAttempts,
     submit: () => context.module.exports.handleRouteSubmit({ preventDefault() {} }),
     choose() { context.sendCustodyOfficeId = 'CUSTODY'; context.sendCopyOfficeIds = ['COPY']; },
   };
 }
+
+test('the send form preselects the Mayor office when awaiting a Mayor decision outside that office', () => {
+  const form = routeFormHarness(async () => saved, async () => before, new Map(), {
+    officeList: [...offices, { id: 'MAYOR' }],
+    mayorsOfficeId: 'MAYOR',
+  });
+  for (const mayorRequirement of ['approval', 'signature']) {
+    const outsideMayor = { ...before, currentOfficeId: 'SOURCE', mayorRequirement, mayorApprovalCleared: false, requiredDestinationOfficeId: 'CUSTODY' };
+    assert.equal(form.getRegisteredNextOfficeId(outsideMayor), 'MAYOR');
+    form.openRouteModal(outsideMayor);
+    assert.equal(form.state.sendCustodyOfficeId, 'MAYOR');
+
+    const atMayor = { ...outsideMayor, currentOfficeId: 'MAYOR' };
+    assert.equal(form.getRegisteredNextOfficeId(atMayor), '');
+    form.openRouteModal(atMayor);
+    assert.equal(form.state.sendCustodyOfficeId, '');
+  }
+});
 
 test('the send form prefills the registered destination after the Mayor decision without sending', async () => {
   for (const mayorRequirement of ['approval', 'signature']) {

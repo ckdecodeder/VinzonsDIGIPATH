@@ -105,13 +105,23 @@ test('test_send_gate_allows_type_without_mayor_approval', () => {
 });
 
 test('test_resubmission_resets_mayor_approval', () => {
-  assert.deepEqual(buildResubmissionUpdates(), {
+  const legacyBase = {
     intakeStatus: 'Pending Review',
     verifiedBy: '',
     verifiedAt: '',
     rejectionReason: '',
     mayorApprovalCleared: false,
-  });
+  };
+  assert.deepEqual(buildResubmissionUpdates(), legacyBase);
+  assert.deepEqual(buildResubmissionUpdates(null), legacyBase);
+  assert.deepEqual(buildResubmissionUpdates({ status: 'Returned to Sender' }), { ...legacyBase, status: 'Received' });
+  assert.deepEqual(buildResubmissionUpdates({ status: 'For Signing' }), { ...legacyBase, status: 'For Signing' });
+
+  const figure5Base = { ...legacyBase, intakeStatus: 'Approved' };
+  assert.deepEqual(buildResubmissionUpdates({ mayorRequirement: 'approval', status: 'Returned to Sender' }), { ...figure5Base, status: 'Received' });
+  assert.deepEqual(buildResubmissionUpdates({ mayorRequirement: 'approval', status: 'Received' }), { ...figure5Base, status: 'Received' });
+  assert.deepEqual(buildResubmissionUpdates({ mayorRequirement: 'signature', status: 'Returned to Sender' }), { ...figure5Base, status: 'For Signing' });
+  assert.deepEqual(buildResubmissionUpdates({ mayorRequirement: 'signature', status: 'Received' }), { ...figure5Base, status: 'For Signing' });
 });
 
 test('sending to multiple offices creates every delivery and keeps custody until confirmed', () => {

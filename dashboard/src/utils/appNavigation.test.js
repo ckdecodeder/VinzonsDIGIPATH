@@ -200,3 +200,57 @@ test('same-session mutation failures still display the original error and reject
   assert.equal(app.state.saveError, error.message);
   assert.equal(app.state.errors[0].message, error.message);
 });
+
+test('Mayor role excludes add-document and falls back to dashboard', () => {
+  const context = vm.createContext({});
+  vm.runInContext(
+    source.slice(source.indexOf('const ROLE_PAGES ='), source.indexOf('const getSavedPage ='))
+    + '\nglobalThis.ROLE_PAGES = ROLE_PAGES; globalThis.resolvePageForRole = resolvePageForRole;',
+    context,
+  );
+  assert.equal(context.ROLE_PAGES.mayor.includes('add-document'), false);
+  assert.equal(context.resolvePageForRole('add-document', 'mayor'), 'dashboard');
+  assert.equal(context.resolvePageForRole('documents', 'mayor'), 'documents');
+});
+
+test('complete_document asks for confirmation and forwards an idempotency operationId', async () => {
+  const calls = { confirm: [], processNote: [], verify: [], toasts: [], upserts: [], refreshes: 0 };
+  const makeContext = (confirmed) => {
+    const context = vm.createContext({
+      currentUser: { id: 'USER-1' },
+      activeUserRef: { current: 'USER-1' },
+      confirmUser: async (opts) => { calls.confirm.push(opts); return confirmed; },
+      workflowOperationId: () => 'op1234567890abcdef',
+      runMutation: async (fn) => fn(),
+      documentService: {
+        processNote: async (...args) => { calls.processNote.push(args); return { id: args[0], status: 'Completed' }; },
+        verify: async (...args) => { calls.verify.push(args); return { id: args[0], intakeStatus: args[1] }; },
+      },
+      upsertDocument: doc => calls.upserts.push(doc),
+      showActionToast: (...args) => calls.toasts.push(args),
+      getProcessActionToastMessage: action => `toast:${action}`,
+      getVerificationToastMessage: status => `verify:${status}`,
+      refreshAfterMutation: () => { calls.refreshes++; },
+    });
+    vm.runInContext(
+      source.slice(source.indexOf('  const handleVerifyDocument ='), source.indexOf('  const handleWorkflowAction ='))
+      + '\nglobalThis.handleProcessDocument = handleProcessDocument; globalThis.handleVerifyDocument = handleVerifyDocument;',
+      context,
+    );
+    return context;
+  };
+
+  const cancelled = makeContext(false);
+  assert.equal(await cancelled.handleProcessDocument('DOC-1', 'complete_document'), null);
+  assert.equal(calls.confirm.length, 1);
+  assert.equal(calls.confirm[0].cancelLabel, 'Cancel');
+  assert.equal(calls.processNote.length, 0);
+
+  const confirmed = makeContext(true);
+  const saved = await confirmed.handleProcessDocument('DOC-1', 'complete_document');
+  assert.equal(saved.status, 'Completed');
+  assert.deepEqual(calls.processNote, [['DOC-1', 'complete_document', '', 'op1234567890abcdef']]);
+
+  await confirmed.handleVerifyDocument('DOC-2', 'Approved', '', 'verifyop1234567890');
+  assert.deepEqual(calls.verify, [['DOC-2', 'Approved', '', 'verifyop1234567890']]);
+});

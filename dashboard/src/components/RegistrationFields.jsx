@@ -10,7 +10,7 @@ function Field({ id, name, label, required, hint, error, as: Control = 'input', 
       <label htmlFor={id} className="form-label">{label}{required && <> <span className="required-mark">*</span></>}</label>
       <Control {...props} id={id} name={name} required={required}
         className={`${Control === 'select' ? 'form-select' : 'form-input'}${error ? ' is-invalid' : ''}`}
-        aria-invalid={Boolean(error)} aria-describedby={description || undefined} />
+        aria-invalid={error ? 'true' : 'false'} aria-describedby={description || undefined} />
       {error && <p id={`${id}-error`} className="form-field-error">{error}</p>}
       {hint && <p id={`${id}-hint`} className="field-hint">{hint}</p>}
     </div>

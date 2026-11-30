@@ -26,6 +26,7 @@ import {
 import { compareOldest } from '../utils/sorting';
 import { validateRequiredFields, clearFieldError } from '../utils/formValidation';
 import { manilaDate, matchesReceptionQueue } from '../utils/documentQueue';
+import { canReturnToSender, localReceiptPending } from '../utils/documentActionRules';
 
 const ReceptionistDashboard = ({
   dataStates = {},
@@ -46,6 +47,7 @@ const ReceptionistDashboard = ({
   const [showReceiveForm, setShowReceiveForm] = useState(false);
   const [attachmentFile, setAttachmentFile] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [returningDocumentId, setReturningDocumentId] = useState('');
   const receiveSubmitGate = useRef(null);
   if (!receiveSubmitGate.current) receiveSubmitGate.current = createSubmissionGate(setIsSubmitting);
 
@@ -92,7 +94,25 @@ const ReceptionistDashboard = ({
   const pendingDocuments = [...incomingDocuments]
     .filter(doc => matchesReceptionQueue(doc, 'Pending', receptionQueueOptions))
     .sort((a, b) => compareOldest(a, b, ['createdAt', 'dateReceived', 'updatedAt']));
-  const rejectedDocs = incomingDocuments.filter(d => ['Rejected', 'Returned to Sender'].includes(d.intakeStatus) && d.currentOfficeId === currentUser?.officeId);
+  const rejectedDocs = incomingDocuments.filter(d => ['Rejected', 'Returned to Sender'].includes(d.intakeStatus)
+    && Boolean(currentUser?.officeId)
+    && d.currentOfficeId === currentUser.officeId
+    && getWorkflowStatus(d) !== 'In Transit'
+    && !(d.sendHistory || []).some(e => e.active)
+    && !transmissions.some(t => t.documentId === d.id && !t.receivedBy));
+  const isAwaitingOfficeReceipt = (doc) => Boolean(currentUser?.officeId) && (
+    transmissions.some(t => t.documentId === doc.id && t.toOfficeId === currentUser.officeId && !t.receivedBy)
+    || (localReceiptPending(doc) && doc.currentOfficeId === currentUser.officeId)
+  );
+  const officeDeliveries = currentUser?.officeId ? documents.filter(d => d.documentDirection === 'Outgoing'
+    && getWorkflowStatus(d) !== 'Archived'
+    && getWorkflowStatus(d) !== 'Completed'
+    && (isAwaitingOfficeReceipt(d) || (
+      d.currentOfficeId === currentUser.officeId
+      && getWorkflowStatus(d) !== 'In Transit'
+      && !(d.sendHistory || []).some(e => e.active)
+      && !transmissions.some(t => t.documentId === d.id && !t.receivedBy)
+    ))) : [];
   const openIncoming = (filter) => {
     setIncomingFilter(filter);
     setActiveTab('incoming');
@@ -140,6 +160,13 @@ const ReceptionistDashboard = ({
       return;
     }
     onNavigate('documents');
+  };
+  const handleReturnToSenderClick = async (docId) => {
+    if (returningDocumentId || !onReturnToSender) return;
+    setReturningDocumentId(docId);
+    try { await onReturnToSender(docId); }
+    catch { /* Shared save handler displays API errors. */ }
+    finally { setReturningDocumentId(''); }
   };
   const handleKeyboardOpen = (event, action) => {
     if (event.key === 'Enter' || event.key === ' ') {
@@ -233,7 +260,7 @@ const ReceptionistDashboard = ({
           <p>Register, route, and track incoming documents</p>
         </div>
         <div className="page-header-actions">
-          <button className="btn btn-secondary" onClick={() => { setAttachmentFile(null); setShowReceiveForm(true); }}>
+          <button type="button" className="btn btn-secondary" onClick={() => { setAttachmentFile(null); setShowReceiveForm(true); }}>
             <Inbox size={18} /> Register
           </button>
         </div>
@@ -241,7 +268,15 @@ const ReceptionistDashboard = ({
 
       {rejectedDocs.length > 0 && <section className="card archive-review">
         <h3>Corrections awaiting Reception ({rejectedDocs.length})</h3>
-        {rejectedDocs.map(doc => <button className="attachment-link" key={doc.id} onClick={() => openDocumentInterface(doc)}>{doc.trackingNumber} · {doc.subject}</button>)}
+        {rejectedDocs.map(doc => <button type="button" className="attachment-link" key={doc.id} onClick={() => openDocumentInterface(doc)}>{doc.trackingNumber} · {doc.subject}</button>)}
+      </section>}
+      {officeDeliveries.length > 0 && <section className="card archive-review">
+        <h3>Office deliveries for your office ({officeDeliveries.length})</h3>
+        {officeDeliveries.map(doc => (
+          <button type="button" className="attachment-link" key={doc.id} onClick={() => openDocumentInterface(doc)}>
+            {doc.trackingNumber} · {doc.subject} · {isAwaitingOfficeReceipt(doc) ? 'Awaiting receipt' : 'Held at office'}
+          </button>
+        ))}
       </section>}
       <div className="receptionist-hero">
         <button
@@ -283,9 +318,9 @@ const ReceptionistDashboard = ({
       </div>
 
       <div className="tab-bar receptionist-tabs">
-        <button className={`tab-btn ${activeTab === 'overview' ? 'active' : ''}`} onClick={() => setActiveTab('overview')}>Overview</button>
-        <button className={`tab-btn ${activeTab === 'incoming' ? 'active' : ''}`} onClick={() => openIncoming('All')}>Incoming Docs</button>
-        <button className={`tab-btn ${activeTab === 'routing' ? 'active' : ''}`} onClick={() => setActiveTab('routing')}>Pending workflow</button>
+        <button type="button" className={`tab-btn ${activeTab === 'overview' ? 'active' : ''}`} onClick={() => setActiveTab('overview')}>Overview</button>
+        <button type="button" className={`tab-btn ${activeTab === 'incoming' ? 'active' : ''}`} onClick={() => openIncoming('All')}>Incoming Docs</button>
+        <button type="button" className={`tab-btn ${activeTab === 'routing' ? 'active' : ''}`} onClick={() => setActiveTab('routing')}>Pending workflow</button>
       </div>
 
       <div className="receptionist-dashboard-body">
@@ -471,13 +506,14 @@ const ReceptionistDashboard = ({
                     <td><span className="workflow-explanation">{getDocumentPendingReason(doc)}</span></td>
                     <td style={{ color: 'var(--text-muted)' }}>{manilaDate(doc.dateReceived || '') || '—'}</td>
                     <td onClick={(e) => e.stopPropagation()}>
-                      {doc.intakeStatus === 'Rejected' && onReturnToSender && (
+                      {canReturnToSender(doc, currentUser, transmissions) && onReturnToSender && (
                         <button
                           type="button"
                           className="btn btn-sm btn-secondary"
-                          onClick={() => onReturnToSender(doc.id)}
+                          disabled={Boolean(returningDocumentId)}
+                          onClick={() => handleReturnToSenderClick(doc.id)}
                         >
-                          Return to Sender
+                          {returningDocumentId === doc.id ? 'Returning…' : 'Return to Sender'}
                         </button>
                       )}
                     </td>
@@ -507,7 +543,7 @@ const ReceptionistDashboard = ({
           <div className="modal document-form-modal document-entry-modal" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h2 id={`${formId}-form-title`}>Register document</h2>
-              <button className="btn-icon" aria-label="Close registration form" disabled={isSubmitting} onClick={() => setShowReceiveForm(false)}><X size={18} /></button>
+              <button type="button" className="btn-icon" aria-label="Close registration form" disabled={isSubmitting} onClick={() => setShowReceiveForm(false)}><X size={18} /></button>
             </div>
             <form onSubmit={handleReceive} aria-busy={isSubmitting} noValidate>
               <div className="modal-body">

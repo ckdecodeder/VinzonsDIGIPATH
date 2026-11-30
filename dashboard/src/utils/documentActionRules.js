@@ -73,3 +73,42 @@ export const canArchiveDocument = (doc, user) => (
   && !(doc?.sendHistory || []).some((event) => event.active)
   && !(doc?.sendQueue || []).some(Boolean)
 );
+
+export const isInternalDocument = (doc, isOfficeUser = false) => Boolean(isOfficeUser || doc?.documentTypeId === 'DT-INTERNAL');
+
+export const canManageDocumentAttachments = (doc, user) => {
+  if (!doc || !user || statusOf(doc) === 'Archived') return false;
+  if (user.role === 'Admin') return true;
+  if (['Mayor', 'Receptionist', 'Office'].includes(user.role)) {
+    return Boolean(user.officeId && doc.currentOfficeId === user.officeId && statusOf(doc) !== 'In Transit');
+  }
+  return false;
+};
+
+export const hasConfirmedReturn = (doc, user, transmissions = []) => Boolean(
+  doc
+  && user?.officeId
+  && doc.currentOfficeId === (doc.originOfficeId || doc.intakeOfficeId)
+  && doc.currentOfficeId === user.officeId
+  && statusOf(doc) !== 'In Transit'
+  && !(doc.sendHistory || []).some(event => event.active)
+  && !transmissions.some(t => t.documentId === doc.id && !t.receivedBy)
+);
+
+export const canReturnToSender = (doc, user, transmissions = []) => Boolean(
+  doc
+  && doc.intakeStatus === 'Rejected'
+  && doc.documentDirection === 'Incoming'
+  && ['Admin', 'Receptionist'].includes(user?.role)
+  && hasConfirmedReturn(doc, user, transmissions)
+);
+
+export const canDeleteDocument = (doc, user, transmissions = []) => Boolean(
+  doc
+  && user?.role === 'Admin'
+  && !['Archived', 'Completed'].includes(statusOf(doc))
+  && !doc.localReceiptConfirmed
+  && !doc.destinationReceiptConfirmed
+  && !transmissions.some(t => t.documentId === doc.id && Boolean(t.receivedBy))
+  && !(doc.sendHistory || []).some(event => Boolean(event.receivedBy))
+);

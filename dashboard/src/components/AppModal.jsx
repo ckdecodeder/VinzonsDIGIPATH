@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React, { useId, useLayoutEffect, useRef } from 'react';
 import { AlertTriangle, CheckCircle2, Info, XCircle } from 'lucide-react';
 import ModalOverlay from './ModalOverlay';
 
@@ -20,10 +20,16 @@ const AppModal = ({
   onCancel,
 }) => {
   const titleId = useId();
+  const cancelButtonRef = useRef(null);
+  const isConfirm = Boolean(cancelLabel);
+
+  useLayoutEffect(() => {
+    if (open && isConfirm) cancelButtonRef.current?.focus({ preventScroll: true });
+  }, [open, isConfirm, title, message]);
+
   if (!open) return null;
 
   const variant = modalIcons[type] ? type : 'info';
-  const isConfirm = Boolean(cancelLabel);
   const handleCancel = () => (onCancel || onConfirm)?.();
 
   return (
@@ -43,7 +49,7 @@ const AppModal = ({
         </div>
         <div className="modal-footer app-dialog-actions">
           {isConfirm && (
-            <button type="button" className="btn btn-secondary" onClick={onCancel}>
+            <button ref={cancelButtonRef} type="button" className="btn btn-secondary" autoFocus onClick={onCancel}>
               {cancelLabel}
             </button>
           )}
