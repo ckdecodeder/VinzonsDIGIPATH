@@ -37,6 +37,12 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-11-30] - Fix Office send validation for hidden document type
+
+- FIX / LOCAL on main based on `b4206b4`. The Office form treated the missing document type as a request to specify an Other type. The form now uses the same condition for showing and validating that field. Office sends use the existing internal type, and external staff who choose Others still supply a description.
+- Reproduced the exact form error in Edge before the fix. After the fix, all three Engineering-to-Human Resources submissions saved with fictional attachments. Approval and signature routed to Mayor first, and direct delivery went to Human Resources. An external Others registration still required and saved its description. Disposable PostgreSQL stopped after verification. All 130 dashboard tests and the production build passed.
+- The dashboard and regression test are local and uncommitted. No production data, configuration, deployment, or push changes. Revert this dashboard change and its test together if rolling back. The defense installation needs the updated frontend before staff retry the Office send.
+
 ## [2026-11-30] - Close remaining Figure 5 workflow gaps
 
 - FIX / LOCAL on main based on `95c0f0a`. Office staff can choose a Mayor requirement independently of the receiving office. Registration and document details display the same requirements. Receptionist visibility now includes outgoing documents addressed to or held by the account's office. Completion and archive share a receipt guard for historical records with no recorded destination. An Admin records the evidence for a confirmed primary receipt or documents actual local receipt at their own office where the office history supports it.

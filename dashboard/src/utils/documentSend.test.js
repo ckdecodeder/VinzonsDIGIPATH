@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { getSendRecipients, confirmsDocumentSend, sendDocumentWithRecovery } from './documentSend.js';
 import { createSubmissionGate } from './submissionGate.js';
+import { validateRequiredFields } from './formValidation.js';
 
 const offices = ['SOURCE', 'COPY', 'CUSTODY'].map(id => ({ id }));
 const before = { id: 'DOC', currentOfficeId: 'SOURCE', sendHistory: [{ id: 'OLD' }] };
@@ -15,6 +16,41 @@ const saved = {
     { id: 'NEW-2', deliveryGroupId: 'GROUP', primary: false, fromOfficeId: 'SOURCE', toOfficeId: 'COPY', sentBy: 'USER' },
   ],
 };
+
+test('Office registration submits without a type while external Others requires a description', async () => {
+  const source = fs.readFileSync(new URL('../pages/DocumentList.jsx', import.meta.url), 'utf8');
+  const selection = source.slice(source.indexOf('  const selectedDocumentType'), source.indexOf('  const [attachmentFile'));
+  const submit = source.slice(source.indexOf('  const handleSubmit'), source.indexOf('  const openRouteModal'));
+  const run = async (role, documentTypeId, documentTypeOther = '') => {
+    const state = {};
+    const noop = () => {};
+    const context = vm.createContext({
+      isOfficeUser: role === 'Office', currentUser: { role, officeId: 'SOURCE' }, editDoc: null, offices,
+      documentTypes: [{ id: 'OTHER', category: 'Others' }],
+      formData: {
+        requestedMayorAction: 'approval', subject: 'Fictional memo', senderName: 'Fixture',
+        destinationOfficeId: 'CUSTODY', documentTypeId, documentTypeOther, originOfficeOther: '',
+      },
+      formScannedFiles: [{ name: 'fixture.png', url: '/fixture.png' }], attachmentFile: null,
+      documentSubmitGate: { current: createSubmissionGate() }, validateRequiredFields,
+      focusFormError: noop, setDocumentFormErrors: noop, getWorkflowStatus: () => 'Received',
+      setDocumentFormErrorSummary: message => { state.summary = message; },
+      setShowForm: noop, setEditDoc: noop, setAttachmentFile: noop, setFormScannedFiles: noop,
+      onAdd: payload => { state.payload = payload; }, event: { preventDefault: noop },
+    });
+    await vm.runInContext(selection + submit + '\nhandleSubmit(event);', context);
+    return state;
+  };
+
+  const office = await run('Office', '');
+  assert.equal(office.summary, '');
+  assert.equal(office.payload.documentTypeId, '');
+  assert.equal(office.payload.requestedMayorAction, 'approval');
+  assert.equal(office.payload.destinationOfficeId, 'CUSTODY');
+  assert.match((await run('Receptionist', 'OTHER')).summary, /Specify document type/);
+  assert.equal((await run('Receptionist', 'OTHER', ' Custom memo ')).payload.documentTypeOther, 'Custom memo');
+  assert.equal((await run('Receptionist', 'STALE')).summary, 'Please complete the required fields: Document type.');
+});
 
 test('custody is explicit, independent of directory and copy-selection order', () => {
   assert.throws(() => getSendRecipients('', ['COPY'], 'SOURCE', offices), /custody office/i);

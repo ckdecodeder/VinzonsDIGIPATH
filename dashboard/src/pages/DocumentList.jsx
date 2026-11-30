@@ -89,29 +89,29 @@ const DocumentList = ({
   });
 
   const mayorsOfficeId = offices.find(o => o.name?.toLowerCase().includes('mayor'))?.id || 'OFF-001';
+  const isOfficeUser = currentRole === 'office' || currentUser?.role === 'Office';
   const getInitialForm = () => {
     const myOfficeId = currentUser?.officeId || offices[0]?.id || 'OFF-001';
-    const isOffice = currentRole === 'office' || currentUser?.role === 'Office';
     return {
       requestedMayorAction: '',
       subject: '',
-      documentDirection: isOffice ? 'Outgoing' : 'Incoming',
+      documentDirection: isOfficeUser ? 'Outgoing' : 'Incoming',
       status: 'Received',
       priorityLevel: 'normal',
       dateReceived: manilaDate(),
-      documentTypeId: isOffice ? '' : documentTypes[0]?.id || 'DT-001',
+      documentTypeId: isOfficeUser ? '' : documentTypes[0]?.id || 'DT-001',
       documentTypeOther: '',
       originOfficeId: myOfficeId,
       originOfficeOther: '',
       currentOfficeId: myOfficeId,
       destinationOfficeId: '',
       destinationOfficeOther: '',
-      senderName: isOffice
+      senderName: isOfficeUser
         ? `${currentUser?.fname || ''} ${currentUser?.lname || ''}`.trim()
         : '',
       senderContact: '',
       senderEmail: '',
-      notifySender: !isOffice,
+      notifySender: !isOfficeUser,
       senderNotificationConsent: true,
       senderNotificationChannels: ['sms'],
       remarks: '',
@@ -139,7 +139,9 @@ const DocumentList = ({
   const [sortBy, setSortBy] = useState('dateReceived');
   const [sortAsc, setSortAsc] = useState(false);
   const [formData, setFormData] = useState(getInitialForm);
-  const selectedDocumentTypeId = documentTypes.some(type => type.id === formData.documentTypeId) ? formData.documentTypeId : '';
+  const selectedDocumentType = documentTypes.find(type => type.id === formData.documentTypeId);
+  const selectedDocumentTypeId = selectedDocumentType?.id || '';
+  const requiresOtherDocumentType = !isOfficeUser && Boolean(selectedDocumentType?.category?.toLowerCase().includes('other'));
   const [attachmentFile, setAttachmentFile] = useState(null);
   const [formScannedFiles, setFormScannedFiles] = useState([]);
   const [downloadFormats, setDownloadFormats] = useState({});
@@ -278,11 +280,6 @@ const DocumentList = ({
       label: getWorkflowStatus(doc),
       className: `status-${getStatusClass(doc)}`,
     };
-  };
-
-  const isOtherDocumentType = (typeId) => {
-    const docType = documentTypes.find(d => d.id === typeId);
-    return docType?.category?.toLowerCase().includes('other');
   };
 
   const getDocTypeName = (typeId) => {
@@ -544,16 +541,15 @@ const DocumentList = ({
     return documentSubmitGate.current(async () => {
 
       const hasExistingAttachment = Boolean(formScannedFiles.length || editDoc?.scannedImageUrl);
-      const isOfficeStaff = currentUser?.role === 'Office';
       const requiredFields = [
-        { key: 'requestedMayorAction', label: 'Mayor requirement', value: formData.requestedMayorAction, when: isOfficeStaff && !editDoc },
-        { key: 'documentTypeId', label: 'Document type', value: selectedDocumentTypeId, when: !isOfficeStaff },
+        { key: 'requestedMayorAction', label: 'Mayor requirement', value: formData.requestedMayorAction, when: isOfficeUser && !editDoc },
+        { key: 'documentTypeId', label: 'Document type', value: selectedDocumentTypeId, when: !isOfficeUser },
         { key: 'subject', label: 'Document subject', value: formData.subject },
         {
           key: 'documentTypeOther',
           label: 'Specify document type',
           value: formData.documentTypeOther,
-          when: isOtherDocumentType(formData.documentTypeId),
+          when: requiresOtherDocumentType,
         },
         { key: 'senderName', label: 'Sender name', value: formData.senderName },
         {
@@ -598,23 +594,25 @@ const DocumentList = ({
           ...formData,
           documentDirection: editingDoc ? editingDoc.documentDirection : isReceptionist
             ? 'Incoming'
-            : (isOfficeStaff ? 'Outgoing' : formData.documentDirection),
+            : (isOfficeUser ? 'Outgoing' : formData.documentDirection),
           status: editingDoc
             ? (editingDoc.status || getWorkflowStatus(formData.status))
             : getWorkflowStatus(formData.status),
           dateReceived: editingDoc ? editingDoc.dateReceived : formData.dateReceived,
-          documentTypeOther: isOtherDocumentType(formData.documentTypeId) ? formData.documentTypeOther.trim() : '',
+          documentTypeOther: isOfficeUser
+            ? (editingDoc?.documentTypeOther || '')
+            : (requiresOtherDocumentType ? formData.documentTypeOther.trim() : ''),
           originOfficeOther: editingDoc
             ? (editingDoc.originOfficeOther || '')
             : formData.originOfficeOther.trim(),
           originOfficeId: editingDoc
             ? editingDoc.originOfficeId
-            : (isOfficeStaff
+            : (isOfficeUser
               ? myOfficeId
               : (formData.originOfficeId || formData.currentOfficeId || currentUser?.officeId)),
           currentOfficeId: editingDoc
             ? editingDoc.currentOfficeId
-            : (isOfficeStaff
+            : (isOfficeUser
               ? myOfficeId
               : (formData.currentOfficeId || formData.originOfficeId || currentUser?.officeId)),
           destinationOfficeId: editingDoc
@@ -626,7 +624,7 @@ const DocumentList = ({
           // Do not change intake on metadata edits.
           intakeStatus: editingDoc
             ? undefined
-            : (isOfficeStaff ? 'Approved' : undefined),
+            : (isOfficeUser ? 'Approved' : undefined),
         };
 
         const payload = editingDoc
@@ -1009,7 +1007,6 @@ const DocumentList = ({
   };
 
   const isApprovalUser = currentRole === 'admin' || currentRole === 'mayor';
-  const isOfficeUser = currentRole === 'office';
   const canDelete = currentRole === 'admin';
   const canCreate = currentRole === 'admin' || currentRole === 'receptionist' || isOfficeUser;
   const canEdit = currentRole === 'admin' || currentRole === 'receptionist';
@@ -1685,7 +1682,7 @@ const DocumentList = ({
                 )}
                 <RegistrationFields id={formId} values={formData} errors={documentFormErrors}
                   offices={offices} origin={currentUser?.officeId || formData.currentOfficeId} mayor={mayorsOfficeId}
-                  documentTypes={documentTypes} isOtherType={isOtherDocumentType(selectedDocumentTypeId)}
+                  documentTypes={documentTypes} isOtherType={requiresOtherDocumentType}
                   internal={isOfficeUser} chooseDirection={currentRole === 'admin'}
                   edit={Boolean(editDoc)} showNotifySender={!isOfficeUser}
                   onChange={(field, value) => {
