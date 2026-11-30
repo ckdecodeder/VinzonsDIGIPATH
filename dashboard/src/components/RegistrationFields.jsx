@@ -23,7 +23,7 @@ export default function RegistrationFields({
   subjectHint, typeHint, children,
 }) {
   const type = documentTypes.find(item => item.id === values.documentTypeId);
-  const requestMayorAction = internal && !edit && values.destinationOfficeId === mayor;
+  const requestMayorAction = internal && !edit;
   const requirement = getRegistrationMayorRequirement(internal ? null : type,
     requestMayorAction ? values.requestedMayorAction : null);
   const needsClassification = type?.requiresMayorReception && !type.mayorRequirement
@@ -69,9 +69,9 @@ export default function RegistrationFields({
           destination={values.destinationOfficeId} requirement={requirement} disabled={edit} error={errors.destinationOfficeId}
           onChange={value => onChange('destinationOfficeId', value)} />
         {requestMayorAction && (
-          <Field {...field('requestedMayorAction', 'mayor-action')} as="select" label="Requested Mayor action" required>
-            <option value="" disabled>Choose an action</option>
-            <option value="information">For information</option>
+          <Field {...field('requestedMayorAction', 'mayor-action')} as="select" label="Mayor requirement" required>
+            <option value="" disabled>Choose a requirement</option>
+            <option value="information">No approval or signature required</option>
             <option value="approval">Approval required</option>
             <option value="signature">Signature required</option>
           </Field>

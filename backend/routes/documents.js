@@ -256,10 +256,11 @@ const normalizeDocumentPayload = async (req, body, { sourceOfficeId = getUserOff
   if (typeof registeredDestination !== 'string' || !offices.some(office => office.id === registeredDestination)) {
     throw createHttpError('Select a valid destination office before registering.', 400);
   }
-  const requestsMayorAction = isOfficeUser && registeredDestination === mayorsOfficeId;
-  const requestedMayorAction = requestsMayorAction ? body.requestedMayorAction : null;
-  if (requestsMayorAction && !['information', 'approval', 'signature'].includes(requestedMayorAction)) {
-    throw createHttpError('Choose the requested Mayor action before sending.', 400);
+  const requestedMayorAction = isOfficeUser
+    ? (body.requestedMayorAction ?? (registeredDestination === mayorsOfficeId ? '' : 'information'))
+    : null;
+  if (isOfficeUser && !['information', 'approval', 'signature'].includes(requestedMayorAction)) {
+    throw createHttpError('Choose a valid Mayor requirement before sending.', 400);
   }
   const now = new Date().toISOString();
 
@@ -935,6 +936,45 @@ router.post('/:id/process-note', allRoles, asyncHandler(async (req, res) => {
     sign_document: 'Signed',
     acknowledge_document: 'Acknowledged',
   };
+
+  if (action === 'review_historical_receipt') {
+    if (req.user.role !== 'Admin') throw createHttpError('Only an Admin can review historical receipts.', 403);
+    if (!note) throw createHttpError('Describe the destination and receipt evidence.', 400);
+    const saved = await withModelTransaction(Document._Model, async () => {
+      const doc = await Document.findOne({ id: req.params.id }).forUpdate();
+      if (!doc) throw createHttpError('Document not found.', 404);
+      const operation = workflowOperation(req, doc, action);
+      if (operation.recorded) return doc;
+      if (doc.requiredDestinationOfficeId || !doc.currentOfficeId
+          || ![...transmittableStatuses, 'Completed'].includes(normalizeWorkflowStatus(doc.status))
+          || (doc.intakeStatus || 'Approved') !== 'Approved') {
+        throw createHttpError('This document is ineligible for historical receipt review.', 409);
+      }
+      const deliveries = await Transmission.find({ documentId: doc.id }).lean();
+      const history = doc.sendHistory || [];
+      const confirmed = deliveries.some(item => {
+        const entry = history.find(event => event.id === item.id);
+        return item.toOfficeId === doc.currentOfficeId && item.receivedBy && item.transmissionType !== 'Return'
+          && (entry ? !entry.cancelledAt && (!entry.deliveryGroupId || entry.primary === true) : deliveries.length === 1);
+      });
+      const local = !deliveries.length && !history.length && (doc.routePlan || []).length <= 1
+        && (!doc.routePlan?.length || doc.routePlan[0] === doc.currentOfficeId)
+        && (!doc.destinationOfficeId || doc.destinationOfficeId === doc.currentOfficeId)
+        && doc.currentOfficeId === doc.originOfficeId && doc.currentOfficeId === getUserOfficeId(req);
+      if (deliveries.some(item => !item.receivedBy) || (!confirmed && !local)) {
+        throw createHttpError('Confirm primary delivery at the intended receiving office before recording this review.', 409);
+      }
+      return appendDocumentTimeline(doc.id, operation.event(
+        createTimelineEvent(req, action, 'Historical receipt reviewed', note, doc.currentOfficeId, doc.id),
+      ), {
+        requiredDestinationOfficeId: doc.currentOfficeId,
+        destinationReceiptConfirmed: true,
+        ...(local ? { localReceiptConfirmed: true } : {}),
+      });
+    });
+    broadcastDataInvalidate(['documents']);
+    return res.json(saved);
+  }
 
   if (action === 'complete_document') {
     const doc = await assertCanAccessDocument(req, req.params.id);

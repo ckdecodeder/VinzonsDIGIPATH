@@ -32,8 +32,8 @@ const localReceiptPending = doc => doc.localReceiptRequired && !doc.localReceipt
 
 const destinationReceiptProblem = (doc) => {
   if (localReceiptPending(doc)) return 'Confirm receipt at this office before closing this document.';
-  if (doc.requiredDestinationOfficeId == null && doc.routePlan?.length > 1) {
-    return 'Review the registered destination for this historical route before closing it.';
+  if (!doc.requiredDestinationOfficeId) {
+    return 'Review the receiving office and receipt evidence for this historical document before closing it.';
   }
   if (doc.requiredDestinationOfficeId && !doc.destinationReceiptConfirmed) {
     return 'The registered receiving office must confirm primary receipt before closing this document.';

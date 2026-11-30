@@ -15,13 +15,17 @@ const isGlobalDocumentViewer = (req) => {
   return role === 'Admin' || role === 'Mayor';
 };
 
-const getOfficeDocumentVisibilityClauses = (officeId) => [
+const getDeliveryVisibilityClauses = (officeId) => [
   { status: 'In Transit', destinationOfficeId: officeId },
   { status: { $ne: 'In Transit' }, currentOfficeId: officeId },
+  { 'sendHistory.recipientOfficeId': officeId },
+];
+
+const getOfficeDocumentVisibilityClauses = (officeId) => [
+  ...getDeliveryVisibilityClauses(officeId),
   { originOfficeId: officeId },
   { intakeOfficeId: officeId },
   { 'sendHistory.fromOfficeId': officeId },
-  { 'sendHistory.recipientOfficeId': officeId },
 ];
 
 const getScopedDocumentQuery = (req) => {
@@ -35,7 +39,12 @@ const getScopedDocumentQuery = (req) => {
   };
 
   if (req.user?.role === 'Receptionist') {
-    return { $and: [{ documentDirection: 'Incoming' }, visibilityQuery] };
+    return {
+      $or: [
+        { $and: [{ documentDirection: 'Incoming' }, visibilityQuery] },
+        { $and: [{ documentDirection: 'Outgoing' }, { $or: getDeliveryVisibilityClauses(officeId) }] },
+      ],
+    };
   }
 
   return visibilityQuery;

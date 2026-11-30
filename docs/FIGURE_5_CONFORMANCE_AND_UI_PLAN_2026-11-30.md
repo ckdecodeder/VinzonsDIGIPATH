@@ -54,6 +54,20 @@ Run backend and dashboard regressions in scope, PostgreSQL failure and concurren
 
 ## Local implementation evidence, November 30
 
+### Follow-up acceptance checks after the review of `95c0f0a`
+
+Run each case with fictional records and separate Office, Receptionist, Mayor, and Admin sessions. Compare the registered destination, current holder, receipt, decision, and archive entry on the same record. Record the revision and result for each case.
+
+| Case | Pass condition |
+|---|---|
+| Office sends a direct document and separate approval and signature documents to the same non-Mayor office | Direct delivery goes straight to the destination. Approval and signature each go to the Mayor first. Onward routing stays blocked until the recorded decision matches the requirement. Document details use the same requirement labels as registration. |
+| The destination uses a Receptionist account | The addressed document appears in Document Tracker and can be opened from its receipt notification. Reception can confirm it once, and the status and holder update. An unrelated Receptionist account cannot open the document. |
+| The Mayor rejects a document | The origin confirms return. The same tracking number records correction, resubmission and a fresh Mayor decision. Receiving and further routing then follow the same steps as the first attempt. |
+| An old document lacks a registered destination | Completion and archiving require review. An Admin can record a review against a confirmed primary delivery at the intended receiving office. A same-office Admin can document actual local receipt for a record with no prior transfer and matching office history. Ambiguous records stay open while staff establish the correct destination and receipt. |
+| The final receiving office completes or forwards the document | Forwarding creates a new delivery that requires confirmation. Completion and archiving stay blocked while a required action or receipt is pending. The archive identifies the selected readable copy, and staff can reopen it. |
+
+Before a full compliance claim, rerun these checks and the original acceptance table on the presentation installation. Confirm the municipality’s archive deletion policy and report legacy records that still lack evidence. SMS and physical hardware remain outside the rehearsal.
+
 | Check | Result on the working tree based on `a91900a` |
 |---|---|
 | Direct and shared-office receipt | Edge verified direct Reception intake through Treasury receipt and archive. The same-office case recorded an explicit local receipt with zero transmissions. PostgreSQL covered Admin intake, refusal to complete early, wrong-office receipt, and two concurrent receipt confirmations recording one event. |

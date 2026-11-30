@@ -546,7 +546,7 @@ const DocumentList = ({
       const hasExistingAttachment = Boolean(formScannedFiles.length || editDoc?.scannedImageUrl);
       const isOfficeStaff = currentUser?.role === 'Office';
       const requiredFields = [
-        { key: 'requestedMayorAction', label: 'Requested Mayor action', value: formData.requestedMayorAction, when: isOfficeStaff && !editDoc && formData.destinationOfficeId === mayorsOfficeId },
+        { key: 'requestedMayorAction', label: 'Mayor requirement', value: formData.requestedMayorAction, when: isOfficeStaff && !editDoc },
         { key: 'documentTypeId', label: 'Document type', value: selectedDocumentTypeId, when: !isOfficeStaff },
         { key: 'subject', label: 'Document subject', value: formData.subject },
         {
@@ -765,6 +765,13 @@ const DocumentList = ({
   };
 
   const processingActionLabels = {
+    review_historical_receipt: {
+      title: 'Review historical receipt',
+      helper: 'Verify that the office holding this document is the intended receiving office. For a local document with no transfer, confirm the office actually received it.',
+      field: 'Destination and receipt evidence',
+      button: 'Record receipt review',
+      required: true,
+    },
     document_resubmitted: {
       title: 'Resubmit corrected document',
       helper: 'Describe the correction to the document or paper copy for the staff reviewing it.',
@@ -1092,8 +1099,14 @@ const DocumentList = ({
         {canResubmitDocument(doc) && (
           <button className="btn btn-sm btn-primary" onClick={() => openProcessingAction(doc, 'document_resubmitted')}>Resubmit corrected document</button>
         )}
-        {currentUser?.officeId === doc.currentOfficeId && ['Signed', 'Received', 'For Filing', 'Acknowledged', 'Completed'].includes(getWorkflowStatus(doc)) && destinationReceiptPending(doc) && (
-          <small>{doc.requiredDestinationOfficeId ? `Awaiting primary receipt from ${getOfficeName(doc.requiredDestinationOfficeId)}.` : 'Historical route needs destination review before closure.'}</small>
+        {(currentUser?.officeId === doc.currentOfficeId || currentRole === 'admin') && ['Signed', 'Received', 'For Filing', 'Acknowledged', 'Completed'].includes(getWorkflowStatus(doc)) && destinationReceiptPending(doc) && (
+          <small>{doc.requiredDestinationOfficeId ? `Awaiting primary receipt from ${getOfficeName(doc.requiredDestinationOfficeId)}.` : 'An Admin must review the receiving office and receipt evidence before closure.'}</small>
+        )}
+        {currentRole === 'admin' && !doc.requiredDestinationOfficeId && isApprovedForWorkflow(doc)
+          && [...transmittableStatuses, 'Completed'].includes(getWorkflowStatus(doc)) && (
+          <button className="btn btn-sm btn-secondary" onClick={() => openProcessingAction(doc, 'review_historical_receipt')}>
+            Review historical receipt
+          </button>
         )}
         {canCompleteDocument(doc) && (
           <button className="btn btn-sm btn-success" onClick={() => onProcessDocument(doc.id, 'complete_document')}>Complete processing</button>
@@ -1142,7 +1155,7 @@ const DocumentList = ({
       trackingOnly={isOfficeReadOnlyTracking(doc, currentUser, transmissions.some(item =>
         item.documentId === doc.id && item.fromOfficeId === currentUser?.officeId))}
     >
-      {doc.requestedMayorAction && <p>Requested Mayor action - {doc.requestedMayorAction === 'signature' ? 'Signature required' : 'For information'}</p>}
+      {doc.requestedMayorAction && <p>Mayor requirement · {({ signature: 'Signature required', approval: 'Approval required', information: 'No approval or signature required' })[doc.requestedMayorAction]}</p>}
       {renderDocumentActions(doc)}
     </DocumentHandoffSummary>
   );

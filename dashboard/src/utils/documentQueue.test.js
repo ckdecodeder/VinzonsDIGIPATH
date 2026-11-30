@@ -9,7 +9,8 @@ const receptionist = { role: 'Receptionist', officeId: 'RECEPTION' };
 const office = { role: 'Office', officeId: 'OFFICE' };
 const document = (status = 'Received', extra = {}) => ({
   id: 'DOC', status, currentOfficeId: 'MAYOR', intakeStatus: 'Approved',
-  documentDirection: 'Incoming', priorityLevel: 'normal', ...extra,
+  documentDirection: 'Incoming', priorityLevel: 'normal',
+  requiredDestinationOfficeId: 'MAYOR', destinationReceiptConfirmed: true, ...extra,
 });
 
 test('Mayor approval work remains actionable through received, filing, signed and acknowledged states', () => {

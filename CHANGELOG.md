@@ -37,6 +37,18 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-11-30] - Close remaining Figure 5 workflow gaps
+
+- FIX / LOCAL on main based on `95c0f0a`. Office staff can choose a Mayor requirement independently of the receiving office. Registration and document details display the same requirements. Receptionist visibility now includes outgoing documents addressed to or held by the account's office. Completion and archive share a receipt guard for historical records with no recorded destination. An Admin records the evidence for a confirmed primary receipt or documents actual local receipt at their own office where the office history supports it.
+- Validation passed with 103 selected backend tests on disposable PostgreSQL, 134 focused backend and dashboard tests, the dashboard build, and `git diff --check`. Added integration cases for Office-to-Mayor-to-Reception, local historical review and concurrent retries, and historical primary receipt through final-copy archive. The disposable service stopped.
+- Application and test changes are local and uncommitted. No production data, schema, configuration, push or deployment changes. Revert the dashboard and API changes together if rolling back source. Finish the [role-based acceptance checks](docs/FIGURE_5_CONFORMANCE_AND_UI_PLAN_2026-11-30.md) on the presentation installation. Keep ambiguous records open for evidence and confirm the municipality's archive deletion policy. SMS and hardware were outside this check.
+
+## [2026-11-30] - Reassess Figure 5 conformance on main
+
+- AUDIT / LOCAL on main at `95c0f0a`. Full Figure 5 conformance remains open. Office registration drops a requested Mayor signature when another office is the destination. Receptionists cannot open outgoing documents addressed to their office. Older records with missing destination evidence can either close without receipt or remain blocked from closure with no staff review action. The Office detail view also labels approval-only requests as informational.
+- Two agents reviewed the connected staff and API paths. All 51 focused tests passed. Five synthetic PostgreSQL and HTTP probes confirmed the outgoing routing and Reception visibility gaps, both historical receipt cases, and Admin Delete removing the archive record and linked receipts. The disposable database service stopped. Earlier browser and broader regression results remain in the [Figure 5 verification record](docs/FIGURE_5_CONFORMANCE_AND_UI_PLAN_2026-11-30.md).
+- This review changed only this log. No commit, push, production data or deployment changes. Remove this entry to reverse the documentation change. Address outgoing Mayor routing, Reception visibility and historical receipt review, then rehearse them on the presentation installation. Confirm the intended archival deletion policy before sign-off. The presentation installation, live historical records, SMS and physical hardware were outside this review.
+
 ## [2026-11-30] - Implement approved Figure 5 conformance plan
 
 - FIX / LOCAL on main at a91900a. New registrations record a stable destination and separate Direct, Approval required and Signature required rules. Confirmed receipts govern custody and return handling. Shared-office receipt uses the same confirmation without a self-transfer. Archive records the selected final attachment and preserves it after restore. Registration entry points now share the same fields and preserve drafts on failure. Updated the figure notes and [verification record](docs/FIGURE_5_CONFORMANCE_AND_UI_PLAN_2026-11-30.md).

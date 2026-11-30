@@ -25,6 +25,8 @@ test('completed documents cannot be signed, acknowledged, or rejected again', ()
   assert.equal(canRejectDocument(doc, approvalUser), false);
   assert.equal(canArchiveDocument(doc, approvalUser), false);
   Object.assign(doc, { status: 'Completed', completedAt: 'now', attachmentCount: 1 });
+  assert.equal(canArchiveDocument(doc, approvalUser), false);
+  Object.assign(doc, { requiredDestinationOfficeId: 'OFF-001', destinationReceiptConfirmed: true });
   assert.equal(canArchiveDocument(doc, approvalUser), true);
 });
 
@@ -36,7 +38,8 @@ test('office-originated documents outside office custody are tracking-only', () 
 });
 
 test('archiving remains unavailable until all selected offices have confirmed receipt', () => {
-  const doc = { status: 'Completed', completedAt: 'now', attachmentCount: 1, intakeStatus: 'Approved', currentOfficeId: 'OFF-001', sendHistory: [
+  const doc = { status: 'Completed', completedAt: 'now', attachmentCount: 1, intakeStatus: 'Approved', currentOfficeId: 'OFF-001',
+    requiredDestinationOfficeId: 'OFF-001', destinationReceiptConfirmed: true, sendHistory: [
     { active: false, receivedBy: 'FIRST' }, { active: true },
   ] };
   assert.equal(canArchiveDocument(doc, approvalUser), false);

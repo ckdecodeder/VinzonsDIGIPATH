@@ -61,9 +61,7 @@ export const canRejectDocument = (doc, user) => (
   && !completedStatuses.includes(statusOf(doc))
 );
 
-export const destinationReceiptPending = doc => doc.requiredDestinationOfficeId == null
-  ? doc.routePlan?.length > 1
-  : Boolean(doc.requiredDestinationOfficeId && !doc.destinationReceiptConfirmed);
+export const destinationReceiptPending = doc => !doc.requiredDestinationOfficeId || !doc.destinationReceiptConfirmed;
 
 export const canArchiveDocument = (doc, user) => (
   approvalRoles.includes(user?.role)

@@ -70,7 +70,63 @@ const request = async (url, method = 'GET', body, role = 'Admin', office = 'SOUR
   const text = await res.text(); let json; try { json = JSON.parse(text); } catch {}
   return { status: res.status, body: json, text, headers: res.headers };
 };
-const fixture = (id, extra = {}) => raw.DocumentModel.create({ id, subject: 'Synthetic ' + id, trackingNumber: 'SYNTHETIC-' + id, status: 'Received', intakeStatus: 'Approved', documentDirection: 'Outgoing', currentOfficeId: 'SOURCE', originOfficeId: 'SOURCE', documentTypeId: 'TYPE', scannedFiles: [], timeline: [], createdAt: new Date().toISOString(), ...extra });
+const fixture = (id, extra = {}) => raw.DocumentModel.create({ id, subject: 'Synthetic ' + id, trackingNumber: 'SYNTHETIC-' + id, status: 'Received', intakeStatus: 'Approved', documentDirection: 'Outgoing', currentOfficeId: 'SOURCE', originOfficeId: 'SOURCE', documentTypeId: 'TYPE', scannedFiles: [], timeline: [], createdAt: new Date().toISOString(), requiredDestinationOfficeId: extra.currentOfficeId || 'SOURCE', destinationReceiptConfirmed: true, ...extra });
+
+integration('Figure 5: Office signature goes through Mayor before Reception can receive the outgoing document', async () => {
+  const created = await request('/documents', 'POST', {
+    subject: 'Office to Reception fixture', senderName: 'Fixture', destinationOfficeId: 'OTHER',
+    requestedMayorAction: 'signature', scannedFiles: [{ name: 'fixture.png', dataUrl: png }],
+  }, 'Office');
+  assert.equal(created.status, 201, created.text);
+  const id = created.body.id;
+  const resource = '/documents/' + id;
+  const mayorDelivery = await raw.TransmissionModel.findOne({ where: { documentId: id, toOfficeId: 'MAYOR' } });
+  assert.ok(mayorDelivery);
+  assert.equal((await request(resource, 'GET', null, 'Receptionist', 'OTHER')).status, 404);
+  assert.equal((await request('/transmissions/' + mayorDelivery.id, 'PUT', { confirmReceipt: true }, 'Mayor', 'MAYOR')).status, 200);
+  const send = () => request(resource + '/send', 'POST', { toOfficeIds: ['OTHER'] }, 'Mayor', 'MAYOR');
+  assert.equal((await send()).status, 400);
+  assert.equal((await request(resource + '/process-note', 'POST', { action: 'sign_document' }, 'Mayor', 'MAYOR')).status, 200);
+  assert.equal((await send()).status, 200);
+  assert.equal((await request(resource, 'GET', null, 'Receptionist', 'OTHER')).status, 200);
+  assert.equal((await request(resource, 'GET', null, 'Receptionist', 'SOURCE')).status, 404);
+  const receipt = await raw.TransmissionModel.findOne({ where: { documentId: id, toOfficeId: 'OTHER' } });
+  assert.equal((await request('/transmissions/' + receipt.id, 'PUT', { confirmReceipt: true }, 'Receptionist', 'OTHER')).status, 200);
+  assert.equal((await request(resource + '/process-note', 'POST', { action: 'complete_document' }, 'Receptionist', 'OTHER')).status, 200);
+});
+
+integration('Figure 5: historical closure requires documented receipt review and records it once', async () => {
+  await fixture('HIST-RECEIPT-REVIEW', { requiredDestinationOfficeId: '', destinationReceiptConfirmed: false, routePlan: ['SOURCE'] });
+  const url = '/documents/HIST-RECEIPT-REVIEW/process-note';
+  const review = { action: 'review_historical_receipt', note: 'Verified the local paper receipt', operationId: 'historical-receipt-test' };
+  assert.equal((await request(url, 'POST', { action: 'complete_document' })).status, 409);
+  assert.equal((await request(url, 'POST', review, 'Office')).status, 403);
+  assert.equal((await request(url, 'POST', review, 'Admin', 'OTHER')).status, 409);
+  assert.equal((await request(url, 'POST', { ...review, note: '' })).status, 400);
+  const results = await Promise.all([request(url, 'POST', review), request(url, 'POST', review)]);
+  assert.deepEqual(results.map(result => result.status), [200, 200]);
+  assert.equal(results[0].body.timeline.filter(event => event.action === review.action).length, 1);
+  assert.equal((await request(url, 'POST', { action: 'complete_document' })).status, 200);
+});
+
+integration('Figure 5: Admin can reconcile an older route from a confirmed primary delivery', async () => {
+  const registered = await request('/documents', 'POST', {
+    subject: 'Historical route fixture', senderName: 'Fixture', destinationOfficeId: 'OTHER',
+    scannedFiles: [{ name: 'fixture.png', dataUrl: png }],
+  }, 'Office');
+  assert.equal(registered.status, 201, registered.text);
+  const id = registered.body.id;
+  const delivery = await raw.TransmissionModel.findOne({ where: { documentId: id, toOfficeId: 'OTHER' } });
+  assert.equal((await request('/transmissions/' + delivery.id, 'PUT', { confirmReceipt: true }, 'Office', 'OTHER')).status, 200);
+  await raw.DocumentModel.update({ requiredDestinationOfficeId: null, destinationReceiptConfirmed: false }, { where: { id } });
+  const url = '/documents/' + id + '/process-note';
+  assert.equal((await request(url, 'POST', { action: 'complete_document' }, 'Office', 'OTHER')).status, 409);
+  const reviewed = await request(url, 'POST', { action: 'review_historical_receipt', note: 'Verified destination against the recorded primary handoff.' });
+  assert.equal(reviewed.status, 200, reviewed.text);
+  assert.equal(reviewed.body.requiredDestinationOfficeId, 'OTHER');
+  assert.equal((await request(url, 'POST', { action: 'complete_document' }, 'Office', 'OTHER')).status, 200);
+  assert.equal((await request('/archives', 'POST', { documentId: id, finalAttachmentId: registered.body.scannedFiles[0].id })).status, 200);
+});
 
 integration('Physical retakes preserve originals through abandonment and failed registration, then commit once in order', async () => {
   const deviceId = 'RETAKE-TEST';
