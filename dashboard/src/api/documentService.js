@@ -202,9 +202,10 @@ export const documentService = {
     });
   },
 
-  resubmit(id) {
+  resubmit(id, correctionNote, operationId) {
     return apiRequest(`/documents/${id}/resubmit`, {
       method: 'POST',
+      body: JSON.stringify({ correctionNote, operationId }),
     });
   },
 

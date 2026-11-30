@@ -97,7 +97,7 @@ const TransmissionList = ({
       isApprovedForWorkflow(doc) &&
       transmittableStatuses.includes(status) &&
       (isApprovalUser ||
-        (!finalStatus && doc.currentOfficeId === currentUser?.officeId))
+        ((!finalStatus || currentUser?.role === "Office") && doc.currentOfficeId === currentUser?.officeId))
     );
   };
   const getRouteBlockReason = (doc) => {
@@ -106,14 +106,6 @@ const TransmissionList = ({
     if (!isApprovedForWorkflow(doc))
       return `Needs approval first (${doc.intakeStatus || "Pending Review"})`;
     if (status === "In Transit") return "Already in transit";
-    if (status === "Signed")
-      return isApprovalUser
-        ? "Signed documents can be returned or archived"
-        : "Signed documents are handled by Admin/Mayor";
-    if (status === "Acknowledged")
-      return isApprovalUser
-        ? "Acknowledged documents can be returned or archived"
-        : "Acknowledged documents are handled by Admin/Mayor";
     if (status === "Archived") return "Archived documents are locked";
     if (!isApprovalUser && doc.currentOfficeId !== currentUser?.officeId)
       return "Not in your assigned office";

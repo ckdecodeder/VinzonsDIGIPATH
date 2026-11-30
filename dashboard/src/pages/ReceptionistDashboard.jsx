@@ -1,3 +1,4 @@
+import ReceptionDestination from '../components/ReceptionDestination';
 import { getDocumentHandoff } from '../utils/documentHandoff';
 import { focusFormError } from '../utils/formAccessibility';
 import { createSubmissionGate } from '../utils/submissionGate';
@@ -60,8 +61,8 @@ const ReceptionistDashboard = ({
     priorityLevel: 'normal',
     dateReceived: manilaDate(),
     originOfficeId: currentUser?.officeId || 'OFF-001',
-    currentOfficeId: mayorsOfficeId,
-    destinationOfficeId: mayorsOfficeId,
+    currentOfficeId: currentUser?.officeId || '',
+    destinationOfficeId: '',
     originOfficeOther: '',
     senderName: '',
     senderContact: '',
@@ -183,6 +184,7 @@ const ReceptionistDashboard = ({
     return receiveSubmitGate.current(async () => {
       const validation = validateRequiredFields([
         { key: 'documentTypeId', label: 'Document type', value: selectedDocumentTypeId },
+        { key: 'destinationOfficeId', label: 'Final receiving office', value: offices.find(office => office.id === receiveForm.destinationOfficeId && office.id !== currentUser?.officeId)?.id },
         { key: 'subject', label: 'Document subject', value: receiveForm.subject },
         { key: 'senderName', label: 'Sender name', value: receiveForm.senderName },
         {
@@ -216,8 +218,7 @@ const ReceptionistDashboard = ({
           status: 'Received',
           priorityLevel: 'normal',
           originOfficeId: currentUser?.officeId || 'OFF-001',
-          currentOfficeId: mayorsOfficeId,
-          destinationOfficeId: mayorsOfficeId,
+          currentOfficeId: currentUser?.officeId || '',
           senderEmail: '',
           senderNotificationChannels: receiveForm.senderContact ? ['sms'] : [],
           scannedFiles: newFiles,
@@ -245,7 +246,7 @@ const ReceptionistDashboard = ({
       <div className="page-header">
         <div className="page-header-left">
           <h1>Receptionist Dashboard</h1>
-          <p>Scan, receive, and track external documents for Mayor's Office</p>
+          <p>Register, route, and track incoming documents</p>
         </div>
         <div className="page-header-actions">
           <button className="btn btn-secondary" onClick={() => { setAttachmentFile(null); setShowReceiveForm(true); }}>
@@ -584,16 +585,14 @@ const ReceptionistDashboard = ({
                   </div>
                 </div>
 
-                <div className="form-group">
-                  <label htmlFor={`${formId}-destination`} className="form-label">Destination Office</label>
-                  <input id={`${formId}-destination`} aria-describedby={`${formId}-destination-hint`}
-                    className="form-input"
-                    type="text"
-                    value="Mayor's Office"
-                    disabled
-                  />
-                  <p id={`${formId}-destination-hint`} className="field-hint">All external documents are automatically routed to the Mayor's Office.</p>
-                </div>
+                <ReceptionDestination id={`${formId}-destination`} offices={offices} origin={currentUser?.officeId}
+                  destination={receiveForm.destinationOfficeId} mayor={mayorsOfficeId}
+                  type={documentTypes.find(type => type.id === selectedDocumentTypeId)} error={receiveFormErrors.destinationOfficeId}
+                  onChange={destinationOfficeId => {
+                    setReceiveForm(prev => ({ ...prev, destinationOfficeId }));
+                    setReceiveFormErrors(prev => clearFieldError(prev, 'destinationOfficeId'));
+                    setReceiveFormErrorSummary('');
+                  }} />
 
                 {/* Sender Info */}
                 <div style={{

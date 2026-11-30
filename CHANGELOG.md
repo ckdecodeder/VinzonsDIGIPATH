@@ -37,6 +37,20 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-11-30] - Implement Figure 5 workflow repairs
+
+- FIX / LOCAL on main at cbe57a1. Both manual Reception forms show the final office and first stop. Corrected resubmission records a private note and creates the new review delivery atomically. The holding Office can forward a signed or acknowledged document. Documented the existing information-only Mayor behavior in the diagram notes.
+- Validation included 122 selected dashboard tests, the production build, 23 disposable PostgreSQL/HTTP workflow checks and an Edge rehearsal through the actual staff controls. In the first failed-save rehearsal the script stopped at the expected error dialog. After dismissing it through the interface, the rerun verified the draft, successful retry, direct and revised branches through archive, and public privacy. The disposable database stopped.
+- The changes are local and uncommitted. No live data or schema changes. Roll back corresponding dashboard and API changes together and retain recorded notes and attachments. The presentation installation remains to be verified after release. SMS and hardware were outside this check. See the [Figure 5 repair and verification record](docs/FIGURE_5_WORKFLOW_REPAIR_PLAN.md).
+
+## [2026-11-30] - Plan Figure 5 workflow repairs
+
+- DOCS / LOCAL on main at cbe57a1. The [workflow repair plan](docs/FIGURE_5_WORKFLOW_REPAIR_PLAN.md) covers Reception routing, correction evidence and the Mayor information-only decision, with acceptance cases and rollback. Verified the current form defaults, resubmission callers and existing action handler against the plan. No application, data, test run or publication in this planning pass. Remove this entry and the November 30 plan update to reverse. Implementation and policy choice pending.
+
+## [2026-11-30] - Review Figure 5 document flow
+
+- AUDIT / LOCAL on main at cbe57a1. Traced manual intake, Mayor decisions, correction, handoffs, completion and archiving against Figure 5. The Reception registration form always selects Mayor; corrected resubmission does not require evidence of revision; information-only Mayor requests may complete on receipt. Reviewed existing PostgreSQL acceptance cases and ran 26 focused workflow/receipt checks, all passed. No application, data or deployment change. Remove this entry to reverse the documentation update. Resolve whether the exceptions are intended before claiming full conformance.
+
 ## [2026-11-30] - Copy tracking numbers from document details
 
 - FEATURE / LOCAL on main at d96be17. Both document-detail headers now offer a tracking-number copy button with hover/focus styling, inline success or failure feedback and a selection-based fallback for HTTP LAN access. Production build passed. Synthetic Edge preview verified hover, click, keyboard, exact copied value, denial and fallback using a simulated clipboard. Actual system clipboard and deployed site unverified. No data changes, commit, push or deployment. Roll back the two header integrations, TrackingNumberCopy.jsx and its CSS together.

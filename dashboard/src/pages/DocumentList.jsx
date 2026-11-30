@@ -1,3 +1,4 @@
+import ReceptionDestination from '../components/ReceptionDestination';
 import TrackingNumberCopy from '../components/TrackingNumberCopy';
 import { countWorkflowStatuses, getWorkflowStatus } from '../utils/documentWorkflow.js';
 import { manilaDate, formatPhilippinesDateTime as formatDateTime } from '../utils/philippinesDateTime.js';
@@ -59,7 +60,6 @@ const DocumentList = ({
   onRouteDocument,
   onReceiveTransmission,
   onVerifyDocument,
-  onResubmitDocument,
   onReturnToSender,
   onProcessDocument,
   onWorkflowAction,
@@ -87,7 +87,6 @@ const DocumentList = ({
     const myOfficeId = currentUser?.officeId || offices[0]?.id || 'OFF-001';
     const defaultDestination = offices.find(o => o.id !== myOfficeId)?.id || '';
     const isOffice = currentRole === 'office' || currentUser?.role === 'Office';
-    const isReceptionist = currentRole === 'receptionist' || currentUser?.role === 'Receptionist';
     return {
       requestedMayorAction: '',
       subject: '',
@@ -100,7 +99,7 @@ const DocumentList = ({
       originOfficeId: myOfficeId,
       originOfficeOther: '',
       currentOfficeId: myOfficeId,
-      destinationOfficeId: (isReceptionist || isOffice) ? defaultDestination : '',
+      destinationOfficeId: isOffice ? defaultDestination : '',
       destinationOfficeOther: '',
       senderName: isOffice
         ? `${currentUser?.fname || ''} ${currentUser?.lname || ''}`.trim()
@@ -574,7 +573,7 @@ const DocumentList = ({
         {
           key: 'destinationOfficeId',
           label: 'Destination office',
-          value: formData.destinationOfficeId,
+          value: offices.find(office => office.id === formData.destinationOfficeId)?.id,
           when: (isOfficeStaff || currentUser?.role === 'Receptionist') && !editDoc,
         },
       ];
@@ -787,6 +786,14 @@ const DocumentList = ({
   };
 
   const processingActionLabels = {
+    document_resubmitted: {
+      title: 'Resubmit corrected document',
+      helper: 'Describe the correction to the document or paper copy for the staff reviewing it.',
+      field: 'What was corrected?',
+      placeholder: 'Describe the correction',
+      button: 'Resubmit for review',
+      required: true,
+    },
     document_rejected: {
       title: 'Reject Document',
       helper: 'The receptionist will see this reason before correcting and resubmitting the document.',
@@ -828,7 +835,8 @@ const DocumentList = ({
     if (!processingAction) return;
     const { doc, action, key } = processingAction;
     if (processingActionLabels[action].required && !processingNote.trim()) {
-      setProcessingError(action === 'document_rejected' ? 'Rejection reason is required.' : 'Action note is required.');
+      setProcessingError(action === 'document_resubmitted' ? 'Describe what was corrected before resubmitting.'
+        : action === 'document_rejected' ? 'Rejection reason is required.' : 'Action note is required.');
       focusFormError(form);
       return;
     }
@@ -1034,9 +1042,8 @@ const DocumentList = ({
     && (!(doc.requestedMayorAction === 'signature' || documentTypes.find(type => type.id === doc.documentTypeId)?.requiresMayorApproval) || doc.mayorApprovalCleared);
   const canRouteDocument = (doc) => {
     const status = getWorkflowStatus(doc);
-    const finalStatus = finalWorkflowStatuses.includes(status);
     return canRoute && !(doc.sendHistory || []).some((event) => event.active) && !getPendingTransmission(doc.id) && isApprovedForWorkflow(doc) && transmittableStatuses.includes(status) && (
-      isApprovalUser || (!finalStatus && doc.currentOfficeId === currentUser?.officeId)
+      isApprovalUser || doc.currentOfficeId === currentUser?.officeId
     );
   };
   const canReceiveTransmission = (doc) => Boolean(onReceiveTransmission
@@ -1076,7 +1083,7 @@ const DocumentList = ({
           </button>
         )}
         {canResubmitDocument(doc) && (
-          <button className="btn btn-sm btn-primary" onClick={() => onResubmitDocument(doc.id)}>Resubmit corrected document</button>
+          <button className="btn btn-sm btn-primary" onClick={() => openProcessingAction(doc, 'document_resubmitted')}>Resubmit corrected document</button>
         )}
         {currentUser?.officeId === doc.currentOfficeId && ['Signed', 'Received', 'For Filing', 'Acknowledged', 'Completed'].includes(getWorkflowStatus(doc)) && destinationReceiptPending(doc) && (
           <small>{doc.requiredDestinationOfficeId ? `Awaiting primary receipt from ${getOfficeName(doc.requiredDestinationOfficeId)}.` : 'Historical route needs destination review before closure.'}</small>
@@ -1779,24 +1786,14 @@ const DocumentList = ({
                       <p id={`${formId}-destination-hint`} className="field-hint">Document is registered from your office, then sent to this destination.</p>
                     </div>
                   ) : currentRole === 'receptionist' ? (
-                    <div className="form-group document-registration-destination">
-                      <label htmlFor={`${formId}-destination`} className="form-label">Destination <span className="required-mark">*</span></label>
-                      <select id={`${formId}-destination`} aria-describedby={`${formId}-destination-hint${documentFormErrors.destinationOfficeId ? ` ${formId}-destination-error` : ''}`} aria-invalid={Boolean(documentFormErrors.destinationOfficeId)} required
-                        className={`form-select${documentFormErrors.destinationOfficeId ? ' is-invalid' : ''}`}
-                        value={formData.destinationOfficeId}
-                        onChange={e => {
-                          setFormData({ ...formData, destinationOfficeId: e.target.value });
-                          setDocumentFormErrors(prev => clearFieldError(prev, 'destinationOfficeId'));
-                          if (documentFormErrorSummary) setDocumentFormErrorSummary('');
-                        }}
-                        disabled={Boolean(editDoc)}
-                      >
-                        <option value="">Select a destination office</option>
-                        {destinationOffices.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
-                      </select>
-                      {documentFormErrors.destinationOfficeId && <p id={`${formId}-destination-error`} className="form-field-error">{documentFormErrors.destinationOfficeId}</p>}
-                      <p id={`${formId}-destination-hint`} className="field-hint">If this document type requires Mayor approval, it will go there first. The selected office remains its destination after approval.</p>
-                    </div>
+                    <ReceptionDestination id={`${formId}-destination`} offices={offices} origin={currentUser?.officeId}
+                      destination={formData.destinationOfficeId} mayor={mayorsOfficeId} disabled={Boolean(editDoc)}
+                      type={documentTypes.find(type => type.id === selectedDocumentTypeId)} error={documentFormErrors.destinationOfficeId}
+                      onChange={destinationOfficeId => {
+                        setFormData(prev => ({ ...prev, destinationOfficeId }));
+                        setDocumentFormErrors(prev => clearFieldError(prev, 'destinationOfficeId'));
+                        setDocumentFormErrorSummary('');
+                      }} />
                   ) : null}
                       {isOfficeUser && !editDoc && formData.destinationOfficeId === mayorsOfficeId && (
                         <div className="form-group">
@@ -1805,7 +1802,7 @@ const DocumentList = ({
                             value={formData.requestedMayorAction || ''} aria-invalid={Boolean(documentFormErrors.requestedMayorAction)}
                             onChange={e => { setFormData({ ...formData, requestedMayorAction: e.target.value }); setDocumentFormErrors(prev => clearFieldError(prev, 'requestedMayorAction')); }}>
                             <option value="">Select an action</option>
-                            <option value="information">For information</option>
+                            <option value="information">For information — Mayor is the receiving office</option>
                             <option value="signature">Signature required</option>
                           </select>
                           {documentFormErrors.requestedMayorAction && <p id={`${formId}-mayor-action-error`} className="form-field-error">{documentFormErrors.requestedMayorAction}</p>}
@@ -2017,7 +2014,7 @@ const DocumentList = ({
                         setProcessingNote(e.target.value);
                         if (processingError) setProcessingError('');
                       }}
-                      placeholder={rejecting ? 'Explain what needs to be corrected' : config?.required ? 'Enter the action taken or instruction' : 'Optional remarks for the timeline'}
+                      placeholder={config.placeholder || (rejecting ? 'Explain what needs to be corrected' : config?.required ? 'Enter the action taken or instruction' : 'Optional remarks for the timeline')}
                       rows={4}
                       autoFocus
                       style={{ resize: 'vertical' }}

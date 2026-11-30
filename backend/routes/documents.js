@@ -311,15 +311,9 @@ const normalizeDocumentPayload = async (req, body, { scanner = false } = {}) => 
   }
   const registeredDestination = destinationOfficeId;
   const now = new Date().toISOString();
-  const sourceFiles = body.scannedFiles?.length ? body.scannedFiles : body.scannedImageUrl ? [{ name: 'scan', dataUrl: body.scannedImageUrl }] : [];
-  const scannedFiles = await persistAttachments(req, sourceFiles);
-  // External docs go straight to Mayor as actionable (no Pending Review gate).
-  const defaultIntakeStatus = (isReceptionist || scanner)
-    ? 'Approved'
-    : 'Approved';
   const requestedIntakeStatus = isApprovalRole(req) && intakeStatuses.includes(body.intakeStatus)
     ? body.intakeStatus
-    : defaultIntakeStatus;
+    : 'Approved';
   const requestedStatus = normalizeWorkflowStatus(body.status);
   const canSetInitialStatus = isApprovalRole(req);
   const registrationStatus = canSetInitialStatus && registrationStatuses.includes(requestedStatus) ? requestedStatus : 'Received';
@@ -334,7 +328,10 @@ const normalizeDocumentPayload = async (req, body, { scanner = false } = {}) => 
   let docType = null;
   if (documentTypeId) {
     docType = await DocumentType.findOne({ id: documentTypeId }).lean();
+    if (!docType && isReceptionist && !scanner) throw createHttpError('Select a current document type before registering.', 400);
   }
+  const sourceFiles = body.scannedFiles?.length ? body.scannedFiles : body.scannedImageUrl ? [{ name: 'scan', dataUrl: body.scannedImageUrl }] : [];
+  const scannedFiles = await persistAttachments(req, sourceFiles);
   const requiresMayorApproval = docType?.requiresMayorApproval || requestedMayorAction === 'signature';
   const requiresMayorReception = docType?.requiresMayorReception || false;
 
@@ -597,9 +594,9 @@ router.get('/:id', allRoles, asyncHandler(async (req, res) => {
 }));
 
 router.post('/', documentCreateRoles, asyncHandler(async (req, res) => {
-  if (req.user?.role === 'Office') {
+  if (['Office', 'Receptionist'].includes(req.user?.role)) {
     const requestedDestination = normalizeText(req.body.destinationOfficeId);
-    if (!requestedDestination) {
+    if (typeof requestedDestination !== 'string' || !requestedDestination) {
       return res.status(400).json({ message: 'Select a destination office before submitting the document' });
     }
     if (requestedDestination === getUserOfficeId(req)) {
@@ -609,6 +606,7 @@ router.post('/', documentCreateRoles, asyncHandler(async (req, res) => {
     if (!destination) {
       return res.status(400).json({ message: 'Select a valid destination office' });
     }
+    req.body.destinationOfficeId = requestedDestination;
   }
   requireFields(req.body, ['subject', 'senderName']);
   const hasAttachment = Boolean(
@@ -933,6 +931,10 @@ router.post('/:id/verify', approvalRoles, asyncHandler(async (req, res) => {
 
 router.post('/:id/resubmit', documentCreateRoles, asyncHandler(async (req, res) => {
   const doc = await assertCanAccessDocument(req, req.params.id);
+  const correctionNote = typeof req.body?.correctionNote === 'string' ? req.body.correctionNote.trim() : '';
+  if (!correctionNote) throw createHttpError('Describe what was corrected before resubmitting.', 400);
+  const operation = workflowOperation(req, doc, 'document_resubmitted', { custody: !isApprovalRole(req) });
+  if (operation.recorded) return res.json(doc);
   if (!['Rejected', 'Returned to Sender'].includes(doc.intakeStatus)) {
     return res.status(400).json({ message: 'Only rejected or returned documents can be resubmitted for review' });
   }
@@ -949,37 +951,37 @@ router.post('/:id/resubmit', documentCreateRoles, asyncHandler(async (req, res) 
   const savedDoc = await withModelTransaction(Document._Model, async () => {
     const revised = await appendDocumentTimeline(
       doc.id,
-      createTimelineEvent(
+      operation.event(createTimelineEvent(
         req,
         'document_resubmitted',
         'Resubmitted for review',
-        `${doc.subject} was corrected and resubmitted for intake review`,
+        correctionNote,
         doc.currentOfficeId,
         doc.id,
-      ),
+      )),
       {
         ...buildResubmissionUpdates(),
         destinationReceiptConfirmed: false,
         status: currentStatus === 'Returned to Sender' ? 'Received' : currentStatus,
         completedAt: '',
       },
-      { validate: snapshotGuard(req, doc, { custody: !isApprovalRole(req) }) }
+      { validate: operation.validate }
     );
+    await createLogEntry(req, 'document_resubmitted', `Resubmitted document for review: ${doc.subject}`, doc.id);
     if (revised.currentOfficeId === reviewOffice) return revised;
     const handoff = await startDocumentHandoff(req, revised, [reviewOffice], 'Internal', deferred);
     return handoff.document;
   });
   for (const effect of deferred) await effect();
 
-  await createLogEntry(req, 'document_resubmitted', `Resubmitted document for review: ${doc.subject}`, doc.id);
-  await notifyApprovalUsers({
+  await runPostSaveSideEffects('resubmit_notify', () => notifyApprovalUsers({
     title: 'Document resubmitted',
     message: `${doc.trackingNumber} was corrected and needs review again.`,
     type: 'warning',
     referenceType: 'document',
     referenceId: doc.id,
     page: 'documents',
-  });
+  }));
   broadcastDataInvalidate(['documents', 'logs', 'notifications']);
   res.json(savedDoc);
 }));

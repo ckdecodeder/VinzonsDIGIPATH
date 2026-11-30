@@ -287,15 +287,16 @@ integration('Audit repair: failed attachment saves retain the old file and its r
   assert.equal((await raw.DocumentModel.findByPk('FILES')).scannedFiles[0].id, 'OLD');
 });
 integration('Audit repair: archive creation is atomic and simultaneous attempts produce one archive', async () => {
+  await fixture('UNRELATED-ARCHIVE-CONTROL');
   await fixture('ARCHIVE', { status: 'Completed', completedAt: new Date().toISOString(), scannedImageUrl: png });
   const results = await Promise.all([request('/archives', 'POST', { documentId: 'ARCHIVE' }), request('/archives', 'POST', { documentId: 'ARCHIVE' })]);
   assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
   assert.equal(await raw.ArchiveModel.count({ where: { documentId: 'ARCHIVE' } }), 1);
   const arc = await raw.ArchiveModel.findOne({ where: { documentId: 'ARCHIVE' } });
-  assert.equal((await request('/archives/' + arc.id, 'PUT', { documentId: 'OWN', statusBeforeArchive: 'Signed' })).status, 400);
+  assert.equal((await request('/archives/' + arc.id, 'PUT', { documentId: 'UNRELATED-ARCHIVE-CONTROL', statusBeforeArchive: 'Signed' })).status, 400);
   assert.equal((await request('/archives/' + arc.id, 'DELETE')).status, 200);
   assert.equal((await raw.DocumentModel.findByPk('ARCHIVE')).status, 'Completed');
-  assert.equal((await raw.DocumentModel.findByPk('OWN')).status, 'Received');
+  assert.equal((await raw.DocumentModel.findByPk('UNRELATED-ARCHIVE-CONTROL')).status, 'Received');
 });
 integration('Audit repair: signing requires current custody in both action and generic update routes', async () => {
   await fixture('SIGN', { currentOfficeId: 'OTHER', status: 'For Signing' });
@@ -403,6 +404,99 @@ integration('Internal Mayor requests enforce the selected action after primary r
     }
     assert.equal((await act('complete_document')).status, 200);
   }
+});
+
+integration('Figure 5: manual Reception registration validates the final office and creates the correct first delivery', async () => {
+  const subject = 'Manual routing fixture';
+  const register = (destinationOfficeId, documentTypeId = 'TYPE') => request('/documents', 'POST', {
+    subject, senderName: 'Fictional sender', documentTypeId, destinationOfficeId,
+    scannedFiles: [{ name: 'fixture.png', dataUrl: png }],
+  }, 'Receptionist');
+  for (const officeId of [undefined, '', 'SOURCE', 'REMOVED']) assert.equal((await register(officeId)).status, 400);
+  assert.equal((await register('OTHER', 'REMOVED-TYPE')).status, 400);
+  assert.equal(await raw.DocumentModel.count({ where: { subject } }), 0);
+  await raw.DocumentTypeModel.create({ id: 'MANUAL-SIGN', category: 'Manual signature fixture', requiresMayorApproval: true });
+  for (const [typeId, finalOffice, firstOffice] of [
+    ['TYPE', 'OTHER', 'OTHER'], ['MANUAL-SIGN', 'OTHER', 'MAYOR'], ['MANUAL-SIGN', 'MAYOR', 'MAYOR'],
+  ]) {
+    const registered = await register(finalOffice, typeId);
+    assert.equal(registered.status, 201, registered.text);
+    assert.equal(registered.body.requiredDestinationOfficeId, finalOffice);
+    const handoffs = await raw.TransmissionModel.findAll({ where: { documentId: registered.body.id } });
+    assert.deepEqual(handoffs.map(row => row.toOfficeId), [firstOffice]);
+  }
+});
+
+integration('Figure 5: revision is private, atomic, replay-safe and retains the intended final office', async () => {
+  await raw.DocumentTypeModel.create({ id: 'REVISION-TYPE', category: 'Review fixture', requiresMayorApproval: true });
+  const registered = await request('/documents', 'POST', { subject: 'Revision fixture', senderName: 'Fixture',
+    destinationOfficeId: 'OTHER', documentTypeId: 'REVISION-TYPE', scannedFiles: [{ name: 'fixture.png', dataUrl: png }] }, 'Receptionist');
+  assert.equal(registered.status, 201, registered.text);
+  const original = registered.body;
+  const resource = '/documents/' + original.id;
+  const act = (path, body, role, office) => request(resource + path, 'POST', body, role, office);
+  const receive = async (role, office) => {
+    const delivery = await raw.TransmissionModel.findOne({ where: { documentId: original.id, toOfficeId: office, receivedBy: null } });
+    assert.ok(delivery);
+    const result = await request('/transmissions/' + delivery.id, 'PUT', { confirmReceipt: true }, role, office);
+    assert.equal(result.status, 200, result.text);
+  };
+  await receive('Mayor', 'MAYOR');
+  const rejected = await act('/verify', { intakeStatus: 'Rejected', rejectionReason: 'Private rejection fixture' }, 'Mayor', 'MAYOR');
+  assert.equal(rejected.status, 200, rejected.text);
+  assert.equal((await act('/return-to-sender', {}, 'Receptionist', 'SOURCE')).status, 200);
+  const payload = { correctionNote: '  Private correction fixture  ', operationId: randomUUID() };
+  const resubmit = body => act('/resubmit', body, 'Receptionist', 'SOURCE');
+  assert.equal((await resubmit({ correctionNote: '  ' })).status, 400);
+  assert.ok([403, 404].includes((await act('/resubmit', payload, 'Office', 'OTHER')).status));
+  failSend = true;
+  try { assert.equal((await resubmit(payload)).status, 500); } finally { failSend = false; }
+  const unchanged = await raw.DocumentModel.findByPk(original.id);
+  assert.equal(unchanged.intakeStatus, 'Returned to Sender');
+  assert.ok(!unchanged.timeline.some(event => event.action === 'document_resubmitted'));
+  const results = await Promise.all([resubmit(payload), resubmit(payload)]);
+  assert.ok(results.some(result => result.status === 200), results.map(r => r.text).join(' '));
+  assert.ok(results.every(result => [200, 409].includes(result.status)));
+  assert.equal((await resubmit(payload)).status, 200);
+  const revised = await raw.DocumentModel.findByPk(original.id);
+  assert.equal(revised.trackingNumber, original.trackingNumber);
+  assert.equal(revised.intakeOfficeId, 'SOURCE');
+  assert.equal(revised.requiredDestinationOfficeId, 'OTHER');
+  const corrections = revised.timeline.filter(event => event.action === 'document_resubmitted');
+  assert.equal(corrections.length, 1);
+  assert.equal(corrections[0].userId, 'TEST-USER');
+  assert.ok(corrections[0].timestamp);
+  assert.match(corrections[0].details, /Private correction fixture/);
+  assert.ok(revised.timeline.some(event => event.details?.includes('Private rejection fixture')));
+  const { publicRecord } = require('../routes/tracking');
+  assert.doesNotMatch(JSON.stringify(publicRecord(revised.toJSON(), [], [])), /Private (correction|rejection) fixture/);
+  assert.equal(await raw.TransmissionModel.count({ where: { documentId: original.id, toOfficeId: 'MAYOR' } }), 2);
+  await receive('Mayor', 'MAYOR');
+  assert.equal((await act('/verify', { intakeStatus: 'Approved' }, 'Mayor', 'MAYOR')).status, 200);
+  assert.equal((await act('/process-note', { action: 'sign_document' }, 'Mayor', 'MAYOR')).status, 200);
+  assert.equal((await act('/process-note', { action: 'complete_document' }, 'Mayor', 'MAYOR')).status, 409);
+  assert.equal((await act('/send', { toOfficeIds: ['OTHER'] }, 'Mayor', 'MAYOR')).status, 200);
+  await receive('Office', 'OTHER');
+  const onward = { documentId: original.id, fromOfficeId: 'OTHER', toOfficeIds: ['SOURCE'] };
+  assert.ok([403, 404].includes((await request('/transmissions', 'POST', onward, 'Office', 'MAYOR')).status));
+  const forwarded = await request('/transmissions', 'POST', onward, 'Office', 'OTHER');
+  assert.equal(forwarded.status, 200, forwarded.text);
+  assert.equal(forwarded.body.toOfficeId, 'SOURCE');
+  assert.equal((await act('/process-note', { action: 'complete_document' }, 'Office', 'OTHER')).status, 409);
+  await receive('Office', 'SOURCE');
+  assert.equal((await act('/process-note', { action: 'complete_document' }, 'Office', 'SOURCE')).status, 200);
+  assert.equal((await request('/archives', 'POST', { documentId: original.id })).status, 200);
+});
+
+integration('Figure 5: an information request cannot waive a document type signature', async () => {
+  await raw.DocumentTypeModel.create({ id: 'INFORMATION-SIGN', category: 'Signature fixture', requiresMayorApproval: true });
+  const saved = await request('/documents', 'POST', { subject: 'Signature fixture', senderName: 'Fixture',
+    destinationOfficeId: 'MAYOR', documentTypeId: 'INFORMATION-SIGN', requestedMayorAction: 'information',
+    scannedFiles: [{ name: 'test.png', dataUrl: png }] }, 'Office');
+  assert.equal(saved.status, 201, saved.text);
+  const delivery = await raw.TransmissionModel.findOne({ where: { documentId: saved.body.id } });
+  assert.equal((await request('/transmissions/' + delivery.id, 'PUT', { confirmReceipt: true }, 'Mayor', 'MAYOR')).status, 200);
+  assert.equal((await request('/documents/' + saved.body.id + '/process-note', 'POST', { action: 'complete_document' }, 'Mayor', 'MAYOR')).status, 409);
 });
 
 integration('Audit follow-up: registration visits Mayor before the requested final office', async () => {

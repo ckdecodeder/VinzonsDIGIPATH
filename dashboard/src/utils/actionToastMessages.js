@@ -1,5 +1,6 @@
 export const getProcessActionToastMessage = (action) => {
   const messages = {
+    document_resubmitted: 'Resubmitted successfully',
     action_note: 'Action added successfully',
     sign_document: 'Signed successfully',
     acknowledge_document: 'Acknowledged successfully',

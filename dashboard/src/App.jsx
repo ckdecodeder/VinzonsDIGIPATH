@@ -627,14 +627,6 @@ function App() {
     return savedDoc;
   };
 
-  const handleResubmitDocument = async (documentId) => {
-    const savedDoc = await runMutation(() => documentService.resubmit(documentId));
-    upsertDocument(savedDoc);
-    showActionToast('saved', 'Resubmitted successfully');
-    refreshAfterMutation();
-    return savedDoc;
-  };
-
   const handleProcessDocument = async (documentId, action, note = '') => {
     const savedDoc = await runMutation(() => documentService.processNote(documentId, action, note));
     upsertDocument(savedDoc);
@@ -651,9 +643,11 @@ function App() {
     assertSession();
     const result = await saveWorkflowAction(attempt, {
       checkOnly: attempt.state === 'check',
-      save: ({ documentId, note, operationId }) => action === 'document_rejected'
-        ? documentService.verify(documentId, 'Rejected', note.trim(), operationId)
-        : documentService.processNote(documentId, action, note.trim(), operationId),
+      save: ({ documentId, note, operationId }) => {
+        if (action === 'document_rejected') return documentService.verify(documentId, 'Rejected', note.trim(), operationId);
+        if (action === 'document_resubmitted') return documentService.resubmit(documentId, note.trim(), operationId);
+        return documentService.processNote(documentId, action, note.trim(), operationId);
+      },
       read: id => { assertSession(); return documentService.getById(id); },
     });
     assertSession();
@@ -1110,7 +1104,6 @@ function App() {
                 onReceiveTransmission={handleUpdateTransmission}
                 onSetDocumentStatus={handleSetDocumentStatus}
                 onVerifyDocument={handleVerifyDocument}
-                onResubmitDocument={handleResubmitDocument}
                 onProcessDocument={handleProcessDocument}
                 onWorkflowAction={handleWorkflowAction}
                 workflowDrafts={workflowDrafts.current}
@@ -1235,7 +1228,6 @@ function App() {
                 onReceiveTransmission={handleUpdateTransmission}
                 onSetDocumentStatus={handleSetDocumentStatus}
                 onVerifyDocument={handleVerifyDocument}
-                onResubmitDocument={handleResubmitDocument}
                 onProcessDocument={handleProcessDocument}
                 onWorkflowAction={handleWorkflowAction}
                 workflowDrafts={workflowDrafts.current}
@@ -1325,7 +1317,6 @@ function App() {
                 onReceiveTransmission={handleUpdateTransmission}
                 onSetDocumentStatus={handleSetDocumentStatus}
                 onVerifyDocument={handleVerifyDocument}
-                onResubmitDocument={handleResubmitDocument}
                 onProcessDocument={handleProcessDocument}
                 onWorkflowAction={handleWorkflowAction}
                 workflowDrafts={workflowDrafts.current}
@@ -1398,7 +1389,6 @@ function App() {
                 onReceiveTransmission={handleUpdateTransmission}
                 onReturnToSender={handleReturnToSender}
                 onVerifyDocument={handleVerifyDocument}
-                onResubmitDocument={handleResubmitDocument}
                 onProcessDocument={handleProcessDocument}
                 onWorkflowAction={handleWorkflowAction}
                 workflowDrafts={workflowDrafts.current}

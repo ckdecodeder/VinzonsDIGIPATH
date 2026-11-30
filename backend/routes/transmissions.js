@@ -125,8 +125,8 @@ router.post('/', allRoles, asyncHandler(async (req, res) => {
     return res.status(409).json({ message: 'This document already has a pending transmission that must be received first' });
   }
   if (!isApprovalRole(req)) {
-    if (finalWorkflowStatuses.includes(currentStatus)) {
-      return res.status(403).json({ message: 'Only Admin or Mayor users can route Signed or Acknowledged documents' });
+    if (req.user.role !== 'Office' && finalWorkflowStatuses.includes(currentStatus)) {
+      return res.status(403).json({ message: 'The holding office, Admin or Mayor must forward this document' });
     }
     const userOfficeId = getUserOfficeId(req);
     if (req.body.fromOfficeId !== userOfficeId || doc.currentOfficeId !== userOfficeId) {

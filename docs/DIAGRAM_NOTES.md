@@ -1,5 +1,11 @@
 # Diagram Notes - Vinzons DigiPath
 
+## Figure 5 — document sending and receiving
+
+Reception records the final receiving office at registration. A document requiring Mayor action visits the Mayor first. A signature requirement stays in force until signed, including when the selected destination is the Mayor. When an internal document is addressed to the Mayor for information only, the Mayor is the receiving office on the direct branch. After confirming receipt, the holder can complete processing if no further routing or signature is required. A document type requiring Mayor reception alone adds a receipt stop, not a signature requirement.
+
+On the revision branch, retain the tracking number. Staff record what changed when resubmitting; the rejection reason and correction note belong in the staff timeline.
+
 ## ERD Changes
 
 - Added `Username` and `Password` to `USER` because the system has login accounts.
