@@ -656,10 +656,18 @@ const DocumentList = ({
     });
   };
 
+  const getRegisteredNextOfficeId = (doc) => (
+    doc.mayorRequirement && !waitingForMayor(doc) && !doc.destinationReceiptConfirmed
+      ? doc.requiredDestinationOfficeId || ''
+      : ''
+  );
+
   const openRouteModal = (doc) => {
     const attempt = sendAttempts.get(doc.id);
+    const registeredOfficeId = getRegisteredNextOfficeId(doc);
+    const registeredOffice = offices.find(office => office.id === registeredOfficeId && office.id !== doc.currentOfficeId);
     setRouteDoc(doc);
-    setSendCustodyOfficeId(attempt?.destinations[0] || '');
+    setSendCustodyOfficeId(attempt?.destinations[0] || registeredOffice?.id || '');
     setSendCopyOfficeIds(attempt?.destinations.slice(1) || []);
     setRouteAttempt(attempt || null);
     setRouteError(attempt ? 'The previous send result is not confirmed. Check its status before sending again.' : '');
@@ -1816,14 +1824,12 @@ const DocumentList = ({
                       setSendCustodyOfficeId(event.target.value);
                       setSendCopyOfficeIds(previous => previous.filter(id => id !== event.target.value));
                     }}>
-                    <option value="">Choose the receiving office</option>
+                    <option value="" disabled>Choose the receiving office</option>
                     {offices.filter(office => {
                       if (office.id === routeDoc.currentOfficeId) return false;
                       if (waitingForMayor(routeDoc)) return office.id === mayorsOfficeId;
-                      if (routeDoc.mayorRequirement && !routeDoc.destinationReceiptConfirmed && routeDoc.requiredDestinationOfficeId) {
-                        return office.id === routeDoc.requiredDestinationOfficeId;
-                      }
-                      return true;
+                      const registeredOfficeId = getRegisteredNextOfficeId(routeDoc);
+                      return !registeredOfficeId || office.id === registeredOfficeId;
                     })
                       .map(office => <option key={office.id} value={office.id}>{office.name}</option>)}
                   </select>

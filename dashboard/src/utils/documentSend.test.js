@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { getSendRecipients, confirmsDocumentSend, sendDocumentWithRecovery } from './documentSend.js';
 import { createSubmissionGate } from './submissionGate.js';
 import { validateRequiredFields } from './formValidation.js';
+import { mayorDecisionPending } from './documentActionRules.js';
 
 const offices = ['SOURCE', 'COPY', 'CUSTODY'].map(id => ({ id }));
 const before = { id: 'DOC', currentOfficeId: 'SOURCE', sendHistory: [{ id: 'OLD' }] };
@@ -129,18 +130,40 @@ function routeFormHarness(send, read, sendAttempts = new Map()) {
     routeSubmitGate: { current: createSubmissionGate(value => { context.isSendingDocument = value; }) },
     sendDocument: send, documentService: { getById: read },
     getSendRecipients, confirmsDocumentSend, sendDocumentWithRecovery,
+    waitingForMayor: document => mayorDecisionPending(document, []),
     focusFormError() {}, onSendReconciled: document => reconciled.push(document),
   });
   for (const name of Object.keys(state)) {
     context[`set${name[0].toUpperCase()}${name.slice(1)}`] = value => { context[name] = typeof value === 'function' ? value(context[name]) : value; };
   }
-  vm.runInContext(source.slice(source.indexOf('  const openRouteModal'), source.indexOf('  const handleReceive'))
+  vm.runInContext(source.slice(source.indexOf('  const getRegisteredNextOfficeId'), source.indexOf('  const handleReceive'))
     + '\nmodule.exports = { openRouteModal, handleRouteSubmit, closeRouteModal, checkRouteSendStatus };', context);
   return { ...context.module.exports, state: context, reconciled, sendAttempts,
     submit: () => context.module.exports.handleRouteSubmit({ preventDefault() {} }),
     choose() { context.sendCustodyOfficeId = 'CUSTODY'; context.sendCopyOfficeIds = ['COPY']; },
   };
 }
+
+test('the send form prefills the registered destination after the Mayor decision without sending', async () => {
+  for (const mayorRequirement of ['approval', 'signature']) {
+    const document = { ...before, mayorRequirement, mayorApprovalCleared: true, requiredDestinationOfficeId: 'CUSTODY' };
+    const sent = [];
+    const form = routeFormHarness(async (_, recipients) => { sent.push([...recipients]); return saved; }, async () => document);
+
+    for (const patch of [
+      { mayorApprovalCleared: false }, { destinationReceiptConfirmed: true },
+      { requiredDestinationOfficeId: 'REMOVED' }, { requiredDestinationOfficeId: 'SOURCE' },
+    ]) {
+      form.openRouteModal({ ...document, ...patch });
+      assert.equal(form.state.sendCustodyOfficeId, '');
+    }
+    form.openRouteModal(document);
+    assert.equal(form.state.sendCustodyOfficeId, 'CUSTODY');
+    assert.equal(sent.length, 0);
+    await form.submit();
+    assert.deepEqual(sent, [['CUSTODY']]);
+  }
+});
 
 test('the real send handlers retain choices during a slow or rejected save and close only on confirmation', async () => {
   let writes = 0, settle;

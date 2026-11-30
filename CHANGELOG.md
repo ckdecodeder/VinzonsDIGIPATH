@@ -37,6 +37,12 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-11-30] - Prefill the registered forwarding destination
+
+- FIX / LOCAL on main based on `86057d1`. The Send Document form preselects the available registered destination when it must receive the document next. Staff still confirm the send. Additional forwarding needs a destination choice after that office receives the document. Pending send recovery keeps the original selections.
+- Regression reproduced the blank selection before the fix. All 131 dashboard tests and the production build passed. Edge and disposable PostgreSQL confirmed the preselected destination after approval and signature and a blank destination on a later discretionary handoff. The rehearsal completed through archive and the disposable service stopped.
+- Local dashboard and test changes are uncommitted. No production data, configuration, backend, or deployment changes. To roll back, revert the dashboard change and its test together. The defense installation needs the updated dashboard before checking the new behavior there.
+
 ## [2026-11-30] - Fix Office send validation for hidden document type
 
 - FIX / LOCAL on main based on `b4206b4`. The Office form treated the missing document type as a request to specify an Other type. The form now uses the same condition for showing and validating that field. Office sends use the existing internal type, and external staff who choose Others still supply a description.
