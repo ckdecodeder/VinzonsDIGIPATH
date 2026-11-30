@@ -37,6 +37,14 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-11-30] - Clarify Reception destination wording
+
+- FIX / LOCAL on main at a24b8eb. Both manual Reception forms use Destination office. Direct routes no longer repeat the selected office. Mayor receipt and signature guidance appears when applicable. Six rendered-component checks, 26 focused workflow tests and the production build passed. No data or deployment changes. Revert the label and hint edits together to roll back. The running presentation build remains unverified.
+
+## [2026-11-30] - Diagnose Reception registration with the older form
+
+- AUDIT / LOCAL on main at a24b8eb. The screenshot matches the older Dashboard Register form, which hard-codes the Mayor destination. The current API refuses a destination equal to the user's assigned office, and historical seed data includes Receptionist accounts at the Mayor's Office. The checkout's current dashboard build contains the final-office dropdown. The active browser URL, running revisions and account assignment were not verified. All 26 focused routing and receipt tests passed. No application, data or deployment changes. Next check the version serving the browser and the assigned office if the error persists. Remove this entry to reverse the documentation change.
+
 ## [2026-11-30] - Implement Figure 5 workflow repairs
 
 - FIX / LOCAL on main at cbe57a1. Both manual Reception forms show the final office and first stop. Corrected resubmission records a private note and creates the new review delivery atomically. The holding Office can forward a signed or acknowledged document. Documented the existing information-only Mayor behavior in the diagram notes.

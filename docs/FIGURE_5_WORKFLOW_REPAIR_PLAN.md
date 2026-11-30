@@ -4,7 +4,7 @@
 
 ## 1. Register the intended receiving office
 
-Replace the locked Mayor destination on Reception’s Register form with a required selection from the office directory. Label it **Final receiving office** so staff can distinguish it from the first stop. Show the calculated first stop before saving. Check the default form state, submission payload and form reset together. Preserve the selected office if a save fails.
+Replace the locked Mayor destination on Reception’s Register form with a required **Destination office** selection from the office directory. Show a hint when the route goes through the Mayor or requires a Mayor signature. Check the default form state, submission payload and form reset together. Preserve the selected office if a save fails.
 
 Reuse the server’s existing route builder as the authority. A direct document for Treasury goes from Reception to Treasury. A signature-required document for Treasury goes from Reception to the Mayor first, then to Treasury after signing. If the Mayor is the intended final recipient, create one delivery there. Reject a missing or removed destination on this manual registration path before creating a record. Trace other registration callers before changing shared validation so an unrelated workflow does not acquire a new requirement.
 

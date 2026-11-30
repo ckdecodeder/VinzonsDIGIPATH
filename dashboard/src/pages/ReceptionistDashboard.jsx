@@ -184,7 +184,7 @@ const ReceptionistDashboard = ({
     return receiveSubmitGate.current(async () => {
       const validation = validateRequiredFields([
         { key: 'documentTypeId', label: 'Document type', value: selectedDocumentTypeId },
-        { key: 'destinationOfficeId', label: 'Final receiving office', value: offices.find(office => office.id === receiveForm.destinationOfficeId && office.id !== currentUser?.officeId)?.id },
+        { key: 'destinationOfficeId', label: 'Destination office', value: offices.find(office => office.id === receiveForm.destinationOfficeId && office.id !== currentUser?.officeId)?.id },
         { key: 'subject', label: 'Document subject', value: receiveForm.subject },
         { key: 'senderName', label: 'Sender name', value: receiveForm.senderName },
         {
