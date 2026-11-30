@@ -1,4 +1,6 @@
-import ReceptionDestination from '../components/ReceptionDestination';
+import RegistrationFields from '../components/RegistrationFields';
+import RegistrationAttachment from '../components/RegistrationAttachment';
+import { fileToRegistrationAttachment } from '../utils/registrationAttachment';
 import { getDocumentHandoff } from '../utils/documentHandoff';
 import { focusFormError } from '../utils/formAccessibility';
 import { createSubmissionGate } from '../utils/submissionGate';
@@ -16,9 +18,6 @@ import {
   AlertCircle,
   ScanLine,
   User,
-  Phone,
-  MessageSquare,
-  Upload,
 } from 'lucide-react';
 import {
   offices as defaultOffices,
@@ -162,21 +161,6 @@ const ReceptionistDashboard = ({
     return facts.join(' · ');
   };
 
-  const fileToAttachment = (file) => new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve({
-      name: file.name,
-      type: file.type,
-      size: file.size,
-      dataUrl: reader.result,
-      uploadedAt: new Date().toISOString(),
-      uploadedBy: currentUser?.id || null,
-      source: 'upload',
-    });
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
-
   const selectedDocumentTypeId = documentTypes.some(type => type.id === receiveForm.documentTypeId) ? receiveForm.documentTypeId : '';
   const handleReceive = (e) => {
     e.preventDefault();
@@ -184,12 +168,12 @@ const ReceptionistDashboard = ({
     return receiveSubmitGate.current(async () => {
       const validation = validateRequiredFields([
         { key: 'documentTypeId', label: 'Document type', value: selectedDocumentTypeId },
-        { key: 'destinationOfficeId', label: 'Destination office', value: offices.find(office => office.id === receiveForm.destinationOfficeId && office.id !== currentUser?.officeId)?.id },
+        { key: 'destinationOfficeId', label: 'Destination office', value: offices.find(office => office.id === receiveForm.destinationOfficeId)?.id },
         { key: 'subject', label: 'Document subject', value: receiveForm.subject },
         { key: 'senderName', label: 'Sender name', value: receiveForm.senderName },
         {
           key: 'documentTypeOther',
-          label: 'Document type',
+          label: 'Specify document type',
           value: receiveForm.documentTypeOther,
           when: isOtherDocumentType(receiveForm.documentTypeId),
         },
@@ -209,14 +193,13 @@ const ReceptionistDashboard = ({
       setReceiveFormErrorSummary('');
 
       try {
-        const newFiles = attachmentFile ? [await fileToAttachment(attachmentFile)] : [];
+        const newFiles = attachmentFile ? [await fileToRegistrationAttachment(attachmentFile, currentUser?.id)] : [];
         const newDoc = {
           ...receiveForm,
           documentDirection: 'Incoming',
           documentTypeOther: isOtherDocumentType(receiveForm.documentTypeId) ? receiveForm.documentTypeOther.trim() : '',
           originOfficeOther: receiveForm.originOfficeOther.trim(),
           status: 'Received',
-          priorityLevel: 'normal',
           originOfficeId: currentUser?.officeId || 'OFF-001',
           currentOfficeId: currentUser?.officeId || '',
           senderEmail: '',
@@ -229,8 +212,9 @@ const ReceptionistDashboard = ({
         setShowReceiveForm(false);
         setAttachmentFile(null);
         setReceiveForm(getEmptyReceiveForm());
-      } catch {
-        // Shared save handler already shows the API error; keep the form open.
+      } catch (error) {
+        setReceiveFormErrorSummary(error?.message || 'Unable to register the document. Please retry.');
+        focusFormError(form);
       }
     });
   };
@@ -520,179 +504,36 @@ const ReceptionistDashboard = ({
       {/* Receive Document Modal */}
       {showReceiveForm && (
         <ModalOverlay aria-labelledby={`${formId}-form-title`} onClose={() => { if (!isSubmitting) setShowReceiveForm(false); }}>
-          <div className="modal receptionist-register-modal" onClick={e => e.stopPropagation()}>
+          <div className="modal document-form-modal document-entry-modal" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
-              <h2 id={`${formId}-form-title`}>Register External Document</h2>
+              <h2 id={`${formId}-form-title`}>Register document</h2>
               <button className="btn-icon" aria-label="Close registration form" disabled={isSubmitting} onClick={() => setShowReceiveForm(false)}><X size={18} /></button>
             </div>
-            <form onSubmit={handleReceive} noValidate>
+            <form onSubmit={handleReceive} aria-busy={isSubmitting} noValidate>
               <div className="modal-body">
                 {receiveFormErrorSummary && (
                   <div data-form-error tabIndex={-1} className="form-error-summary" role="alert">{receiveFormErrorSummary}</div>
                 )}
-                <div className="form-group">
-                  <label htmlFor={`${formId}-subject`} className="form-label">Document Subject <span className="required-mark">*</span></label>
-                  <input id={`${formId}-subject`} aria-describedby={`${formId}-subject-hint${receiveFormErrors.subject ? ` ${formId}-subject-error` : ''}`} aria-invalid={Boolean(receiveFormErrors.subject)} required
-                    className={`form-input${receiveFormErrors.subject ? ' is-invalid' : ''}`}
-                    type="text"
-                    value={receiveForm.subject}
-                    onChange={e => {
-                      setReceiveForm({ ...receiveForm, subject: e.target.value });
-                      setReceiveFormErrors(prev => clearFieldError(prev, 'subject'));
-                      if (receiveFormErrorSummary) setReceiveFormErrorSummary('');
-                    }}
-                    placeholder="Enter document subject"
-                  />
-                  {receiveFormErrors.subject && (
-                    <p id={`${formId}-subject-error`} className="form-field-error">{receiveFormErrors.subject}</p>
-                  )}
-                  <p id={`${formId}-subject-hint`} className="field-hint">Shortly describe the document so it is easy to find in tracking, tables, and reports.</p>
-                </div>
-                <div className="form-grid">
-                  <div className="form-group">
-                    <label htmlFor={`${formId}-type`} className="form-label">Document Type</label>
-                    <select id={`${formId}-type`} aria-describedby={`${formId}-type-hint`} className="form-select" required value={selectedDocumentTypeId}
-                      onChange={e => setReceiveForm({ ...receiveForm, documentTypeId: e.target.value })}>
-                      <option value="" disabled>Choose a document type</option>
-                      {documentTypes.map(dt => <option key={dt.id} value={dt.id}>{dt.category}</option>)}
-                    </select>
-                    <p id={`${formId}-type-hint`} className="field-hint">Classifies the record for filters, reports, and workflow review.</p>
-                    {isOtherDocumentType(receiveForm.documentTypeId) && (
-                      <>
-                        <input id={`${formId}-other-type`} aria-label="Other document type" aria-invalid={Boolean(receiveFormErrors.documentTypeOther)} aria-describedby={`${formId}-other-type-hint${receiveFormErrors.documentTypeOther ? ` ${formId}-other-type-error` : ''}`}
-                          className={`form-input${receiveFormErrors.documentTypeOther ? ' is-invalid' : ''}`}
-                          type="text"
-                          value={receiveForm.documentTypeOther}
-                          onChange={e => {
-                            setReceiveForm({ ...receiveForm, documentTypeOther: e.target.value });
-                            setReceiveFormErrors(prev => clearFieldError(prev, 'documentTypeOther'));
-                            if (receiveFormErrorSummary) setReceiveFormErrorSummary('');
-                          }}
-                          placeholder="Specify document type"
-                          required
-                          style={{ marginTop: '0.5rem' }}
-                        />
-                        {receiveFormErrors.documentTypeOther && <p id={`${formId}-other-type-error`} className="form-field-error">{receiveFormErrors.documentTypeOther}</p>}
-                        <p id={`${formId}-other-type-hint`} className="field-hint">Names the custom type when the document is not covered by the list.</p>
-                      </>
-                    )}
-                  </div>
-                  <div className="form-group">
-                    <label htmlFor={`${formId}-date`} className="form-label">Date Received</label>
-                    <input id={`${formId}-date`} aria-describedby={`${formId}-date-hint`} className="form-input" type="date" value={receiveForm.dateReceived}
-                      disabled required />
-                    <p id={`${formId}-date-hint`} className="field-hint">Locked to the registration date.</p>
-                  </div>
-                </div>
-
-                <ReceptionDestination id={`${formId}-destination`} offices={offices} origin={currentUser?.officeId}
-                  destination={receiveForm.destinationOfficeId} mayor={mayorsOfficeId}
-                  type={documentTypes.find(type => type.id === selectedDocumentTypeId)} error={receiveFormErrors.destinationOfficeId}
-                  onChange={destinationOfficeId => {
-                    setReceiveForm(prev => ({ ...prev, destinationOfficeId }));
-                    setReceiveFormErrors(prev => clearFieldError(prev, 'destinationOfficeId'));
+                <RegistrationFields id={formId} values={receiveForm} errors={receiveFormErrors}
+                  offices={offices} origin={currentUser?.officeId} mayor={mayorsOfficeId} documentTypes={documentTypes}
+                  isOtherType={isOtherDocumentType(selectedDocumentTypeId)} showNotifySender
+                  onChange={(field, value) => {
+                    setReceiveForm(prev => ({ ...prev, [field]: value }));
+                    setReceiveFormErrors(prev => clearFieldError(prev, field));
                     setReceiveFormErrorSummary('');
-                  }} />
-
-                {/* Sender Info */}
-                <div style={{
-                  padding: '0.75rem', background: 'var(--bg-elevated)',
-                  borderRadius: 'var(--radius-md)', border: '1px solid var(--border-light)',
-                  marginTop: '0.25rem',
-                }}>
-                  <p style={{ fontSize: '0.7rem', textTransform: 'uppercase', fontWeight: 600, color: 'var(--text-muted)', letterSpacing: '0.05em', marginBottom: '0.5rem' }}>
-                    <User size={12} style={{ marginRight: '0.25rem' }} />Sender Information (External)
-                  </p>
-                  <div className="form-group">
-                    <label htmlFor={`${formId}-sender-name`} className="form-label">Sender Name <span className="required-mark">*</span></label>
-                    <input id={`${formId}-sender-name`} aria-describedby={`${formId}-sender-name-hint${receiveFormErrors.senderName ? ` ${formId}-sender-name-error` : ''}`} aria-invalid={Boolean(receiveFormErrors.senderName)} required
-                      className={`form-input${receiveFormErrors.senderName ? ' is-invalid' : ''}`}
-                      type="text"
-                      value={receiveForm.senderName}
-                      onChange={e => {
-                        setReceiveForm({ ...receiveForm, senderName: e.target.value });
-                        setReceiveFormErrors(prev => clearFieldError(prev, 'senderName'));
-                        if (receiveFormErrorSummary) setReceiveFormErrorSummary('');
-                      }}
-                      placeholder="Full name of the sender"
-                    />
-                    {receiveFormErrors.senderName && (
-                      <p id={`${formId}-sender-name-error`} className="form-field-error">{receiveFormErrors.senderName}</p>
-                    )}
-                    <p id={`${formId}-sender-name-hint`} className="field-hint">Identifies the sender in the staff record.</p>
-                  </div>
-                  <div className="form-group">
-                    <label htmlFor={`${formId}-contact`} className="form-label"><Phone size={12} style={{ marginRight: '0.25rem' }} />Contact Number (Optional)</label>
-                    <input id={`${formId}-contact`} aria-describedby={`${formId}-contact-hint`} className="form-input" type="tel" value={receiveForm.senderContact}
-                      onChange={e => setReceiveForm({ ...receiveForm, senderContact: e.target.value })}
-                      placeholder="09XX-XXX-XXXX" />
-                    <p id={`${formId}-contact-hint`} className="field-hint">Used for SMS tracking updates. Enter a Philippine mobile number starting with 09 or +639.</p>
-                  </div>
-                  <div className="form-group">
-                    <label htmlFor={`${formId}-organization`} className="form-label">Sender's Organization / Office (Optional)</label>
-                    <input id={`${formId}-organization`} aria-describedby={`${formId}-organization-hint`}
-                      className="form-input"
-                      type="text"
-                      value={receiveForm.originOfficeOther}
-                      onChange={e => setReceiveForm({ ...receiveForm, originOfficeOther: e.target.value })}
-                      placeholder="School, agency, barangay, or organization"
-                    />
-                    <p id={`${formId}-organization-hint`} className="field-hint">Optional: school, agency, barangay, or organization (from office).</p>
-                  </div>
-                  <div className="form-group">
-                    <label htmlFor={`${formId}-remarks`} className="form-label"><MessageSquare size={12} style={{ marginRight: '0.25rem' }} />Remarks</label>
-                    <textarea id={`${formId}-remarks`} aria-describedby={`${formId}-remarks-hint`} className="form-input" value={receiveForm.remarks}
-                      onChange={e => setReceiveForm({ ...receiveForm, remarks: e.target.value })}
-                      placeholder="Notes" rows={2} style={{ resize: 'vertical' }} />
-                    <p id={`${formId}-remarks-hint`} className="field-hint">Optional internal context, instructions, or special handling notes.</p>
-                  </div>
-                </div>
-
-                <div className="form-group" style={{ marginTop: '1rem' }}>
-                  <label htmlFor={`${formId}-attachment`} className="form-label">
-                    <Upload size={12} style={{ marginRight: '0.25rem' }} />
-                    Scanned File Attachment <span className="required-mark">*</span>
-                  </label>
-                  <input id={`${formId}-attachment`} aria-describedby={`${formId}-attachment-hint${receiveFormErrors.attachmentFile ? ` ${formId}-attachment-error` : ''}`} aria-invalid={Boolean(receiveFormErrors.attachmentFile)} required
-                    className={`form-input${receiveFormErrors.attachmentFile ? ' is-invalid' : ''}`}
-                    type="file"
-                    accept="image/*,.pdf"
-                    onChange={e => {
-                      setAttachmentFile(e.target.files?.[0] || null);
+                  }}>
+                  <RegistrationAttachment id={`${formId}-attachment`} selected={attachmentFile} error={receiveFormErrors.attachmentFile}
+                    onSelect={file => {
+                      setAttachmentFile(file);
                       setReceiveFormErrors(prev => clearFieldError(prev, 'attachmentFile'));
-                      if (receiveFormErrorSummary) setReceiveFormErrorSummary('');
-                    }}
-                  />
-                  {receiveFormErrors.attachmentFile && (
-                    <p id={`${formId}-attachment-error`} className="form-field-error">{receiveFormErrors.attachmentFile}</p>
-                  )}
-                  {attachmentFile && (
-                    <div className="attachment-item" style={{ marginTop: '0.45rem' }}>
-                      <p className="field-hint" style={{ margin: 0, flex: 1 }}>
-                        Selected: {attachmentFile.name}
-                      </p>
-                      <button
-                        type="button"
-                        className="attachment-remove"
-                        onClick={() => setAttachmentFile(null)}
-                        title="Clear selected file"
-                      >
-                        <X size={14} />
-                      </button>
-                    </div>
-                  )}
-                  <p id={`${formId}-attachment-hint`} className="field-hint">Attach a scanned image or PDF, matching the Document Tracker form.</p>
-                </div>
-
-                <div style={{ padding: '0.75rem', background: 'var(--info-bg)', borderRadius: 'var(--radius-md)', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', color: 'var(--info)', marginTop: '0.5rem' }}>
-                  <AlertCircle size={16} />
-                  A tracking number will be automatically generated upon submission.
-                </div>
+                      setReceiveFormErrorSummary('');
+                    }} />
+                </RegistrationFields>
               </div>
               <div className="modal-footer">
                 <button type="button" className="btn btn-secondary" onClick={() => setShowReceiveForm(false)} disabled={isSubmitting}>Cancel</button>
-                <button type="submit" className="btn btn-success" disabled={isSubmitting}>
-                  <Inbox size={16} /> {isSubmitting ? 'Registering…' : 'Register Document'}
+                <button type="submit" className="btn btn-primary" disabled={isSubmitting}>
+                  {isSubmitting ? 'Registering…' : 'Register document'}
                 </button>
               </div>
             </form>

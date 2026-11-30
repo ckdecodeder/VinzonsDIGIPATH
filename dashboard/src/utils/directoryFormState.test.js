@@ -5,10 +5,10 @@ import vm from 'node:vm';
 import { createSubmissionGate } from './submissionGate.js';
 
 function harness(page, save) {
-  const source = fs.readFileSync(new URL(`../pages/${page}.jsx`, import.meta.url), 'utf8');
+  const source = fs.readFileSync(new URL(`../pages/${page}.jsx`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   const state = { showForm: true, formError: '', isSaving: false, focused: 0 };
   const context = vm.createContext({
-    formData: page === 'OfficeList' ? { name: 'Synthetic office' } : { category: 'Synthetic type', routingTrack: 'direct' },
+    formData: page === 'OfficeList' ? { name: 'Synthetic office' } : { category: 'Synthetic type', mayorRequirement: 'direct' },
     editOffice: null, editType: null, search: '', documentTypes: [],
     setShowForm: value => { state.showForm = value; },
     setFormError: value => { state.formError = value; },
@@ -20,7 +20,7 @@ function harness(page, save) {
   context.submitGate = { current: createSubmissionGate(context.setIsSaving) };
   const start = source.indexOf('  const closeForm =');
   const fallback = page === 'OfficeList' ? source.indexOf('  const handleSubmit =') : source.indexOf('  const openForm =');
-  const end = page === 'OfficeList' ? source.indexOf('\n  return (\n    <>') : source.indexOf('  const getTrackInfo =');
+  const end = source.indexOf('\n  return (\n    <>');
   vm.runInContext((start < 0 ? 'const closeForm = () => setShowForm(false);\n' : '')
     + source.slice(start < 0 ? fallback : start, end)
     + '\nglobalThis.submit = handleSubmit; globalThis.close = closeForm;', context);

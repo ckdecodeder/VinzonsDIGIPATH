@@ -1,4 +1,6 @@
-import ReceptionDestination from '../components/ReceptionDestination';
+import RegistrationFields from '../components/RegistrationFields';
+import RegistrationAttachment from '../components/RegistrationAttachment';
+import { fileToRegistrationAttachment } from '../utils/registrationAttachment';
 import TrackingNumberCopy from '../components/TrackingNumberCopy';
 import { countWorkflowStatuses, getWorkflowStatus } from '../utils/documentWorkflow.js';
 import { manilaDate, formatPhilippinesDateTime as formatDateTime } from '../utils/philippinesDateTime.js';
@@ -17,8 +19,8 @@ import ModalOverlay from '../components/ModalOverlay';
 import ScannedPreviewModal from '../components/ScannedPreviewModal';
 import {
   Search, Trash2, Edit2, Inbox, Send, Eye, FileText, Plus, X,
-  User, Phone, MessageSquare, ChevronDown, ChevronUp,
-  Paperclip, Upload, Download, MapPin, History,
+  User, MessageSquare, ChevronDown, ChevronUp,
+  Paperclip, Download, MapPin, History,
   CheckCircle2, Archive, Clock, CalendarDays,
 } from 'lucide-react';
 import {
@@ -36,7 +38,10 @@ import {
   canRejectDocument as canRejectByWorkflow,
   canSignDocument as canSignByWorkflow,
   canTakeDocumentAction as canActByWorkflow,
+  getMayorRequirement,
   isOfficeReadOnlyTracking,
+  localReceiptPending,
+  mayorDecisionPending,
 } from '../utils/documentActionRules';
 
 const priorityLevels = ['All', ...defaultPriorityLevels.map(level => level.label)];
@@ -59,6 +64,7 @@ const DocumentList = ({
   pendingSendAttempts,
   onRouteDocument,
   onReceiveTransmission,
+  onReceiveLocal,
   onVerifyDocument,
   onReturnToSender,
   onProcessDocument,
@@ -85,7 +91,6 @@ const DocumentList = ({
   const mayorsOfficeId = offices.find(o => o.name?.toLowerCase().includes('mayor'))?.id || 'OFF-001';
   const getInitialForm = () => {
     const myOfficeId = currentUser?.officeId || offices[0]?.id || 'OFF-001';
-    const defaultDestination = offices.find(o => o.id !== myOfficeId)?.id || '';
     const isOffice = currentRole === 'office' || currentUser?.role === 'Office';
     return {
       requestedMayorAction: '',
@@ -94,12 +99,12 @@ const DocumentList = ({
       status: 'Received',
       priorityLevel: 'normal',
       dateReceived: manilaDate(),
-      documentTypeId: documentTypes[0]?.id || 'DT-001',
+      documentTypeId: isOffice ? '' : documentTypes[0]?.id || 'DT-001',
       documentTypeOther: '',
       originOfficeId: myOfficeId,
       originOfficeOther: '',
       currentOfficeId: myOfficeId,
-      destinationOfficeId: isOffice ? defaultDestination : '',
+      destinationOfficeId: '',
       destinationOfficeOther: '',
       senderName: isOffice
         ? `${currentUser?.fname || ''} ${currentUser?.lname || ''}`.trim()
@@ -297,8 +302,9 @@ const DocumentList = ({
 
   const getOriginOfficeLabel = (doc) => doc.originOfficeOther || getOfficeName(doc.originOfficeId);
   const getDeliveryRecipients = (doc) => (doc.sendHistory || []).filter((event) => event.recipientOfficeId);
-  const getDestinationOfficeLabel = (doc) => getDeliveryRecipients(doc).map((event) => getOfficeName(event.toOfficeId)).join(', ')
-    || doc.destinationOfficeOther || (doc.destinationOfficeId ? getOfficeName(doc.destinationOfficeId) : '-');
+  const getDestinationOfficeLabel = doc => doc.requiredDestinationOfficeId
+    ? getOfficeName(doc.requiredDestinationOfficeId)
+    : (doc.destinationOfficeOther || (doc.destinationOfficeId ? getOfficeName(doc.destinationOfficeId) : '—'));
   const renderDeliveryStatus = (doc) => {
     const recipients = getDeliveryRecipients(doc);
     const currentDeliveryIds = new Set(recipients.map((event) => event.transmissionId || event.id));
@@ -486,21 +492,6 @@ const DocumentList = ({
     setPage(Math.max(1, Math.min(totalPages, newPage)));
   };
 
-  const fileToAttachment = (file) => new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve({
-      name: file.name,
-      type: file.type,
-      size: file.size,
-      dataUrl: reader.result,
-      uploadedAt: new Date().toISOString(),
-      uploadedBy: currentUser?.id || null,
-      source: 'upload',
-    });
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
-
   const handleOpenForm = async (doc = null) => {
     if (doc?._summary) {
       try { doc = await documentService.getById(doc.id); }
@@ -523,7 +514,7 @@ const DocumentList = ({
         originOfficeId: doc.originOfficeId || doc.currentOfficeId || currentUser?.officeId || offices[0]?.id,
         originOfficeOther: doc.originOfficeOther || '',
         currentOfficeId: doc.currentOfficeId || doc.originOfficeId || currentUser?.officeId || offices[0]?.id,
-        destinationOfficeId: doc.destinationOfficeId || '',
+        destinationOfficeId: doc.requiredDestinationOfficeId || doc.destinationOfficeId || '',
         destinationOfficeOther: doc.destinationOfficeOther || '',
         senderName: doc.senderName || '',
         senderContact: doc.senderContact || '',
@@ -560,7 +551,7 @@ const DocumentList = ({
         { key: 'subject', label: 'Document subject', value: formData.subject },
         {
           key: 'documentTypeOther',
-          label: 'Document type',
+          label: 'Specify document type',
           value: formData.documentTypeOther,
           when: isOtherDocumentType(formData.documentTypeId),
         },
@@ -574,7 +565,7 @@ const DocumentList = ({
           key: 'destinationOfficeId',
           label: 'Destination office',
           value: offices.find(office => office.id === formData.destinationOfficeId)?.id,
-          when: (isOfficeStaff || currentUser?.role === 'Receptionist') && !editDoc,
+          when: !editDoc,
         },
       ];
       const validation = validateRequiredFields(requiredFields);
@@ -590,7 +581,7 @@ const DocumentList = ({
       setDocumentFormErrorSummary('');
 
       try {
-        const newFiles = attachmentFile ? [await fileToAttachment(attachmentFile)] : [];
+        const newFiles = attachmentFile ? [await fileToRegistrationAttachment(attachmentFile, currentUser?.id)] : [];
         const nextScannedFiles = [...formScannedFiles, ...newFiles];
         if (!nextScannedFiles.length) {
           setDocumentFormErrors({ attachmentFile: 'Attach at least one scanned file.' });
@@ -628,7 +619,7 @@ const DocumentList = ({
               : (formData.currentOfficeId || formData.originOfficeId || currentUser?.officeId)),
           destinationOfficeId: editingDoc
             ? (editingDoc.destinationOfficeId || '')
-            : (formData.destinationOfficeId || (isOfficeStaff ? '' : formData.currentOfficeId) || ''),
+            : formData.destinationOfficeId,
           destinationOfficeOther: editingDoc
             ? (editingDoc.destinationOfficeOther || '')
             : (formData.destinationOfficeOther || ''),
@@ -637,20 +628,6 @@ const DocumentList = ({
             ? undefined
             : (isOfficeStaff ? 'Approved' : undefined),
         };
-
-        if ((isOfficeStaff || isReceptionist) && !editingDoc && !normalizedFormData.destinationOfficeId) {
-          setDocumentFormErrors({ destinationOfficeId: 'Choose where to send this document.' });
-          setDocumentFormErrorSummary('Destination office is required.');
-          focusFormError(form);
-          return;
-        }
-
-        if ((isOfficeStaff || isReceptionist) && !editingDoc && normalizedFormData.destinationOfficeId === myOfficeId) {
-          setDocumentFormErrors({ destinationOfficeId: 'Choose a different office than your own.' });
-          setDocumentFormErrorSummary('Choose an office other than the current office.');
-          focusFormError(form);
-          return;
-        }
 
         const payload = editingDoc
           ? {
@@ -772,12 +749,14 @@ const DocumentList = ({
 
   const handleReceive = async (doc) => {
     const pending = pendingOfficeReceipt(doc, transmissions, currentUser?.officeId, alertDelivery);
-    if (!pending || !onReceiveTransmission || receivingDocumentId) return;
+    if (receivingDocumentId) return;
     setReceivingDocumentId(doc.id);
     try {
-      await onReceiveTransmission(pending.id, {
-        receivedBy: currentUser?.id,
-      });
+      if (pending) await onReceiveTransmission(pending.id, { receivedBy: currentUser?.id });
+      else if (canReceiveLocal(doc)) {
+        const saved = await onReceiveLocal(doc);
+        if (saved) setDetailDoc(current => current?.id === doc.id ? saved : current);
+      }
     } catch {
       // The shared save handler already shows the API error.
     } finally {
@@ -811,6 +790,12 @@ const DocumentList = ({
       title: 'Mark as signed',
       helper: 'Use this after the document has been signed.',
       button: 'Mark as signed',
+      required: false,
+    },
+    approve_document: {
+      title: 'Approve document',
+      helper: 'Record the Mayor’s approval so this document can continue.',
+      button: 'Approve document',
       required: false,
     },
     acknowledge_document: {
@@ -1025,44 +1010,59 @@ const DocumentList = ({
     isOfficeUser && currentUser?.officeId && doc?.currentOfficeId === currentUser.officeId
     && getWorkflowStatus(doc) !== 'In Transit'
   );
-  const canRoute = isApprovalUser || isOfficeUser;
+  const canRoute = isApprovalUser || isOfficeUser || currentRole === 'receptionist';
   const canVerify = isApprovalUser;
   const isApprovedForWorkflow = (doc) => (doc.intakeStatus || 'Approved') === 'Approved';
+  const waitingForMayor = doc => mayorDecisionPending(doc, documentTypes);
+  const hasConfirmedReturn = doc => doc.currentOfficeId === (doc.originOfficeId || doc.intakeOfficeId)
+    && doc.currentOfficeId === currentUser?.officeId && getWorkflowStatus(doc) !== 'In Transit'
+    && !(doc.sendHistory || []).some(event => event.active) && !getPendingTransmission(doc.id);
   const canReturnToSender = (doc) => (
     doc.intakeStatus === 'Rejected'
+    && doc.documentDirection === 'Incoming'
     && (currentRole === 'admin' || currentRole === 'receptionist')
-    && (currentRole === 'admin' || doc.currentOfficeId === currentUser?.officeId)
+    && hasConfirmedReturn(doc)
   );
-  const canResubmitDocument = doc => canCreate && ['Rejected', 'Returned to Sender'].includes(doc.intakeStatus)
-    && (currentRole === 'admin' || doc.currentOfficeId === currentUser?.officeId);
+  const canResubmitDocument = doc => canCreate && hasConfirmedReturn(doc) && (
+    doc.intakeStatus === 'Returned to Sender' || (doc.intakeStatus === 'Rejected' && doc.documentDirection !== 'Incoming')
+  );
   const canCompleteDocument = doc => currentUser?.officeId && currentUser.officeId === doc.currentOfficeId
     && !destinationReceiptPending(doc) && isApprovedForWorkflow(doc) && transmittableStatuses.includes(getWorkflowStatus(doc))
     && !getPendingTransmission(doc.id) && !(doc.sendHistory || []).some(event => event.active)
     && !(doc.sendQueue || []).some(Boolean)
-    && (!(doc.requestedMayorAction === 'signature' || documentTypes.find(type => type.id === doc.documentTypeId)?.requiresMayorApproval) || doc.mayorApprovalCleared);
+    && !localReceiptPending(doc) && !waitingForMayor(doc);
   const canRouteDocument = (doc) => {
     const status = getWorkflowStatus(doc);
-    return canRoute && !(doc.sendHistory || []).some((event) => event.active) && !getPendingTransmission(doc.id) && isApprovedForWorkflow(doc) && transmittableStatuses.includes(status) && (
-      isApprovalUser || doc.currentOfficeId === currentUser?.officeId
-    );
+    return canRoute && doc.currentOfficeId === currentUser?.officeId
+      && !localReceiptPending(doc) && !(doc.sendHistory || []).some(event => event.active)
+      && !getPendingTransmission(doc.id) && isApprovedForWorkflow(doc) && transmittableStatuses.includes(status)
+      && !(waitingForMayor(doc) && doc.currentOfficeId === mayorsOfficeId);
   };
-  const canReceiveTransmission = (doc) => Boolean(onReceiveTransmission
+  const canReceiveLocal = doc => Boolean(onReceiveLocal && currentUser?.officeId
+    && doc.currentOfficeId === currentUser.officeId && localReceiptPending(doc)
+    && getWorkflowStatus(doc) !== 'In Transit' && !['Rejected', 'Returned to Sender'].includes(doc.intakeStatus));
+  const canReceiveTransmission = doc => canReceiveLocal(doc) || Boolean(onReceiveTransmission
     && pendingOfficeReceipt(doc, transmissions, currentUser?.officeId, alertDelivery));
   const approvalActor = {
     role: currentRole === 'admin' ? 'Admin' : currentRole === 'mayor' ? 'Mayor' : currentUser?.role,
     officeId: currentUser?.officeId,
   };
   const canTakeDocumentAction = (doc) => canActByWorkflow(doc, approvalActor);
-  const canSignDocument = (doc) => canSignByWorkflow(doc, approvalActor);
-  const canAcknowledgeDocument = (doc) => canAcknowledgeByWorkflow(doc, approvalActor) && (doc.mayorApprovalCleared || !(doc.requestedMayorAction === 'signature' || documentTypes.find(type => type.id === doc.documentTypeId)?.requiresMayorApproval));
+  const canSignDocument = doc => canSignByWorkflow(doc, approvalActor) && (
+    (!doc.mayorRequirement && !waitingForMayor(doc))
+    || (waitingForMayor(doc) && getMayorRequirement(doc, documentTypes) === 'signature' && doc.currentOfficeId === mayorsOfficeId)
+  );
+  const canApproveMayorAction = doc => canTakeDocumentAction(doc) && waitingForMayor(doc)
+    && doc.currentOfficeId === mayorsOfficeId && getMayorRequirement(doc, documentTypes) === 'approval';
+  const canAcknowledgeDocument = doc => canAcknowledgeByWorkflow(doc, approvalActor) && !waitingForMayor(doc);
   const canArchiveDocument = (doc) => canArchiveByWorkflow(doc, approvalActor);
-  const canRejectDocument = (doc) => canVerify && canRejectByWorkflow(doc, approvalActor);
+  const canRejectDocument = doc => canVerify && canRejectByWorkflow(doc, approvalActor)
+    && (!doc.mayorRequirement || (waitingForMayor(doc) && doc.currentOfficeId === mayorsOfficeId));
   const pageTitle = isOfficeUser ? 'My Documents' : 'Documents';
   const pageSubtitle = isOfficeUser
     ? 'Send documents to selected offices and confirm incoming deliveries'
     : 'Register external documents, mayor actions, and office-to-office sending';
   const createButtonLabel = isOfficeUser ? 'Send Document' : (currentRole === 'receptionist' ? 'Register Document' : 'New Document');
-  const destinationOffices = offices.filter(o => o.id !== (currentUser?.officeId || formData.currentOfficeId));
 
   const renderDocumentActions = (doc) => {
     return (
@@ -1072,9 +1072,16 @@ const DocumentList = ({
             <CheckCircle2 size={14} /> {receivingDocumentId === doc.id ? 'Receiving…' : 'Receive document'}
           </button>
         )}
-        {canVerify && doc.intakeStatus === 'Pending Review' && doc.currentOfficeId === currentUser?.officeId && registrationStatuses.includes(getWorkflowStatus(doc)) && (
+        {canVerify && doc.intakeStatus === 'Pending Review' && doc.currentOfficeId === currentUser?.officeId
+          && (doc.mayorRequirement || (doc.timeline && !doc.timeline.some(event => event.action === 'hardware_scan')))
+          && !localReceiptPending(doc) && registrationStatuses.includes(getWorkflowStatus(doc)) && (
           <button className="btn btn-sm btn-success" onClick={() => onVerifyDocument?.(doc.id, 'Approved')}>
-            <CheckCircle2 size={14} /> Approve
+            <CheckCircle2 size={14} /> Approve intake
+          </button>
+        )}
+        {canApproveMayorAction(doc) && (
+          <button className="btn btn-sm btn-success" onClick={() => openProcessingAction(doc, 'approve_document')}>
+            <CheckCircle2 size={14} /> Approve document
           </button>
         )}
         {canRejectDocument(doc) && (
@@ -1350,7 +1357,7 @@ const DocumentList = ({
                             <h4><MapPin size={14} /> Location</h4>
                             <div className="detail-pair"><span>Origin</span><strong>{getOriginOfficeLabel(doc)}</strong></div>
                             <div className="detail-pair"><span>Current</span><strong>{getCurrentLocation(doc, true)}</strong></div>
-                            <div className="detail-pair"><span>Destination</span><strong>{getDestinationOfficeLabel(doc)}</strong></div>
+                            <div className="detail-pair"><span>Destination office</span><strong>{getDestinationOfficeLabel(doc)}</strong></div>
                           </div>
 
                           <div className="document-detail-section">
@@ -1519,10 +1526,9 @@ const DocumentList = ({
                     <div className="detail-pair"><span>Status</span><strong>{getWorkflowStatus(doc)}</strong></div>
                     <div className="detail-pair"><span>Intake Review</span><strong>{doc.intakeStatus || 'Approved'}</strong></div>
                     <div className="detail-pair"><span>Origin</span><strong>{getOriginOfficeLabel(doc)}</strong></div>
-                    <div className="detail-pair"><span>Destination</span><strong>{getDestinationOfficeLabel(doc)}</strong></div>
+                    <div className="detail-pair"><span>Destination office</span><strong>{getDestinationOfficeLabel(doc)}</strong></div>
                     {currentRole !== 'receptionist' && (
                       <>
-                        <div className="detail-pair"><span>From Organization</span><strong>{doc.originOfficeOther || '-'}</strong></div>
                         <div className="detail-pair"><span>Last Detected</span><strong>{doc.lastDetectedOfficeId ? `${getOfficeName(doc.lastDetectedOfficeId)} - ${formatDateTime(doc.lastDetectedAt)}` : '-'}</strong></div>
                       </>
                     )}
@@ -1654,318 +1660,45 @@ const DocumentList = ({
             <div className="modal-header">
               <h2 id={`${formId}-form-title`}>
                 {editDoc
-                  ? 'Edit Document'
-                  : (isOfficeUser ? 'Send Document' : 'New Document')}
+                  ? 'Edit document'
+                  : (isOfficeUser ? 'Send document' : 'Register document')}
               </h2>
               <button className="btn-icon" aria-label="Close document form" disabled={isSavingDocument} onClick={() => setShowForm(false)}><X size={18} /></button>
             </div>
-            <form onSubmit={handleSubmit} noValidate>
+            <form onSubmit={handleSubmit} aria-busy={isSavingDocument} noValidate>
               <div className="modal-body">
                 {documentFormErrorSummary && (
                   <div data-form-error tabIndex={-1} className="form-error-summary" role="alert">{documentFormErrorSummary}</div>
                 )}
-                <div className="form-group">
-                  <label htmlFor={`${formId}-subject`} className="form-label">Document Subject <span className="required-mark">*</span></label>
-                  <input id={`${formId}-subject`} aria-describedby={`${formId}-subject-hint${documentFormErrors.subject ? ` ${formId}-subject-error` : ''}`} aria-invalid={Boolean(documentFormErrors.subject)} required
-                    className={`form-input${documentFormErrors.subject ? ' is-invalid' : ''}`}
-                    type="text"
-                    value={formData.subject}
-                    onChange={e => {
-                      setFormData({ ...formData, subject: e.target.value });
-                      setDocumentFormErrors(prev => clearFieldError(prev, 'subject'));
-                      if (documentFormErrorSummary) setDocumentFormErrorSummary('');
-                    }}
-                    placeholder="Enter document subject"
-                  />
-                  {documentFormErrors.subject && (
-                    <p id={`${formId}-subject-error`} className="form-field-error">{documentFormErrors.subject}</p>
-                  )}
-                  <p id={`${formId}-subject-hint`} className="field-hint">Shortly describe the document so staff can recognize it in lists, reports, and tracking.</p>
-                </div>
-                <div className="form-grid document-registration-metadata">
-                  {!isOfficeUser && (
-                    <div className="form-group">
-                      <label htmlFor={`${formId}-type`} className="form-label">Document Type</label>
-                      <select id={`${formId}-type`} aria-describedby={`${formId}-type-hint`}
-                        className="form-select"
-                        required value={selectedDocumentTypeId}
-                        onChange={e => setFormData({ ...formData, documentTypeId: e.target.value })}
-                      >
-                        <option value="" disabled>Choose a document type</option>
-                        {documentTypes.map(dt => (
-                          <option key={dt.id} value={dt.id}>{dt.category}</option>
-                        ))}
-                      </select>
-                      <p id={`${formId}-type-hint`} className="field-hint">For external/citizen documents only.</p>
-                      {isOtherDocumentType(formData.documentTypeId) && (
-                        <>
-                          <input id={`${formId}-other-type`} aria-label="Other document type" required aria-invalid={Boolean(documentFormErrors.documentTypeOther)} aria-describedby={documentFormErrors.documentTypeOther ? `${formId}-other-type-error` : undefined}
-                            className={`form-input${documentFormErrors.documentTypeOther ? ' is-invalid' : ''}`}
-                            type="text"
-                            value={formData.documentTypeOther}
-                            onChange={e => {
-                              setFormData({ ...formData, documentTypeOther: e.target.value });
-                              setDocumentFormErrors(prev => clearFieldError(prev, 'documentTypeOther'));
-                              if (documentFormErrorSummary) setDocumentFormErrorSummary('');
-                            }}
-                            placeholder="Specify document type"
-                            style={{ marginTop: '0.5rem' }}
-                          />
-                          {documentFormErrors.documentTypeOther && (
-                            <p id={`${formId}-other-type-error`} className="form-field-error">{documentFormErrors.documentTypeOther}</p>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  )}
-                  <div className="form-group">
-                    <label className="form-label" htmlFor={`${formId}-priority`}>Priority Level</label>
-                    <select
-                      id={`${formId}-priority`}
-                      className="form-select"
-                      value={formData.priorityLevel || 'normal'}
-                      onChange={e => setFormData({ ...formData, priorityLevel: e.target.value })}
-                    >
-                      {defaultPriorityLevels.map(level => (
-                        <option key={level.id} value={level.id}>{level.label}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="form-group">
-                    <label htmlFor={`${formId}-direction`} className="form-label">Direction</label>
-                    <select id={`${formId}-direction`} aria-describedby={`${formId}-direction-hint`}
-                      className="form-select"
-                      value={formData.documentDirection}
-                      onChange={e => setFormData({ ...formData, documentDirection: e.target.value })}
-                      disabled={currentRole === 'receptionist' || isOfficeUser}
-                    >
-                      {!isOfficeUser && <option>Incoming</option>}
-                      {(currentRole !== 'receptionist' || isOfficeUser) && <option>Outgoing</option>}
-                    </select>
-                    <p id={`${formId}-direction-hint`} className="field-hint">
-                      {isOfficeUser
-                        ? 'Office staff send outgoing documents to other offices.'
-                        : 'Incoming means received from an external sender.'}
-                    </p>
-                  </div>
-                  <div className="form-group">
-                    <label htmlFor={`${formId}-date`} className="form-label">Date Received</label>
-                    <input id={`${formId}-date`} aria-describedby={`${formId}-date-hint`}
-                      className="form-input"
-                      type="date"
-                      value={formData.dateReceived}
-                      disabled
-                      required
-                    />
-                    <p id={`${formId}-date-hint`} className="field-hint">Locked to the registration date. Processing follows FIFO (oldest first).</p>
-                  </div>
-                </div>
-                {(isOfficeUser || currentRole === 'receptionist') && (
-                  <div className="form-grid document-registration-routing">
-                  {isOfficeUser ? (
-                    <div className="form-group">
-                      <label htmlFor={`${formId}-destination`} className="form-label">Send To Office <span className="required-mark">*</span></label>
-                      <select id={`${formId}-destination`} aria-describedby={`${formId}-destination-hint${documentFormErrors.destinationOfficeId ? ` ${formId}-destination-error` : ''}`} aria-invalid={Boolean(documentFormErrors.destinationOfficeId)} required
-                        className={`form-select${documentFormErrors.destinationOfficeId ? ' is-invalid' : ''}`}
-                        value={formData.destinationOfficeId}
-                        onChange={e => {
-                          setFormData({ ...formData, destinationOfficeId: e.target.value });
-                          setDocumentFormErrors(prev => clearFieldError(prev, 'destinationOfficeId'));
-                          if (documentFormErrorSummary) setDocumentFormErrorSummary('');
-                        }}
-                        disabled={Boolean(editDoc)}
-                      >
-                        <option value="">Select reception or other office</option>
-                        {destinationOffices.map(o => (
-                          <option key={o.id} value={o.id}>{o.name}</option>
-                        ))}
-                      </select>
-                      {documentFormErrors.destinationOfficeId && (
-                        <p id={`${formId}-destination-error`} className="form-field-error">{documentFormErrors.destinationOfficeId}</p>
-                      )}
-                      <p id={`${formId}-destination-hint`} className="field-hint">Document is registered from your office, then sent to this destination.</p>
-                    </div>
-                  ) : currentRole === 'receptionist' ? (
-                    <ReceptionDestination id={`${formId}-destination`} offices={offices} origin={currentUser?.officeId}
-                      destination={formData.destinationOfficeId} mayor={mayorsOfficeId} disabled={Boolean(editDoc)}
-                      type={documentTypes.find(type => type.id === selectedDocumentTypeId)} error={documentFormErrors.destinationOfficeId}
-                      onChange={destinationOfficeId => {
-                        setFormData(prev => ({ ...prev, destinationOfficeId }));
-                        setDocumentFormErrors(prev => clearFieldError(prev, 'destinationOfficeId'));
-                        setDocumentFormErrorSummary('');
-                      }} />
-                  ) : null}
-                      {isOfficeUser && !editDoc && formData.destinationOfficeId === mayorsOfficeId && (
-                        <div className="form-group">
-                          <label className="form-label" htmlFor={`${formId}-mayor-action`}>Requested Mayor action <span className="required-mark">*</span></label>
-                          <select id={`${formId}-mayor-action`} aria-describedby={documentFormErrors.requestedMayorAction ? `${formId}-mayor-action-error` : undefined} name="requestedMayorAction" className="form-select" required
-                            value={formData.requestedMayorAction || ''} aria-invalid={Boolean(documentFormErrors.requestedMayorAction)}
-                            onChange={e => { setFormData({ ...formData, requestedMayorAction: e.target.value }); setDocumentFormErrors(prev => clearFieldError(prev, 'requestedMayorAction')); }}>
-                            <option value="">Select an action</option>
-                            <option value="information">For information — Mayor is the receiving office</option>
-                            <option value="signature">Signature required</option>
-                          </select>
-                          {documentFormErrors.requestedMayorAction && <p id={`${formId}-mayor-action-error`} className="form-field-error">{documentFormErrors.requestedMayorAction}</p>}
-                        </div>
-                      )}
-                  </div>
-                )}
-                {isOfficeUser && (
-                  <div className="form-group">
-                    <label htmlFor={`${formId}-office`} className="form-label">From Office</label>
-                    <select id={`${formId}-office`} aria-describedby={`${formId}-office-hint`} className="form-select" value={formData.currentOfficeId} disabled>
-                      {offices
-                        .filter(o => o.id === formData.currentOfficeId)
-                        .map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
-                    </select>
-                    <p id={`${formId}-office-hint`} className="field-hint">Your assigned office — documents are always sent from here.</p>
-                  </div>
-                )}
-
-                <div style={{
-                  padding: '0.75rem', background: 'var(--bg-elevated)',
-                  borderRadius: 'var(--radius-md)', border: '1px solid var(--border-light)',
-                  marginTop: '0.5rem',
-                }}>
-                  <p style={{ fontSize: '0.7rem', textTransform: 'uppercase', fontWeight: 600, color: 'var(--text-muted)', letterSpacing: '0.05em', marginBottom: '0.5rem' }}>
-                    <User size={12} style={{ marginRight: '0.25rem' }} />
-                    Sender Information
-                  </p>
-                  {!isOfficeUser && (
-                    <div className="form-group">
-                      <label htmlFor={`${formId}-organization`} className="form-label">Source organization (optional)</label>
-                      <input id={`${formId}-organization`} aria-describedby={`${formId}-organization-hint`}
-                        className="form-input"
-                        type="text"
-                        value={formData.originOfficeOther}
-                        onChange={e => setFormData({ ...formData, originOfficeOther: e.target.value })}
-                        placeholder="School, agency, barangay, or other external organization"
-                        disabled={Boolean(editDoc)}
-                      />
-                      <p id={`${formId}-organization-hint`} className="field-hint">
-                        {editDoc ? 'Source organization is fixed after registration.' : 'The external sender’s organization, separate from municipal offices.'}
-                      </p>
-                    </div>
-                  )}
-                  <div className="form-group">
-                    <label htmlFor={`${formId}-sender-name`} className="form-label">Sender Name <span className="required-mark">*</span></label>
-                    <input id={`${formId}-sender-name`} aria-describedby={`${formId}-sender-name-hint${documentFormErrors.senderName ? ` ${formId}-sender-name-error` : ''}`} aria-invalid={Boolean(documentFormErrors.senderName)} required
-                      className={`form-input${documentFormErrors.senderName ? ' is-invalid' : ''}`}
-                      type="text"
-                      value={formData.senderName}
-                      onChange={e => {
-                        setFormData({ ...formData, senderName: e.target.value });
-                        setDocumentFormErrors(prev => clearFieldError(prev, 'senderName'));
-                        if (documentFormErrorSummary) setDocumentFormErrorSummary('');
-                      }}
-                      placeholder="Full name of the sender"
-                    />
-                    {documentFormErrors.senderName && (
-                      <p id={`${formId}-sender-name-error`} className="form-field-error">{documentFormErrors.senderName}</p>
-                    )}
-                    <p id={`${formId}-sender-name-hint`} className="field-hint">Appears in tracking and helps staff identify who submitted the document.</p>
-                  </div>
-                  <div className="form-grid">
-                    <div className="form-group">
-                      <label htmlFor={`${formId}-contact`} className="form-label">
-                        <Phone size={12} style={{ marginRight: '0.25rem' }} />Contact Number
-                      </label>
-                      <input id={`${formId}-contact`} aria-describedby={`${formId}-contact-hint`} className="form-input" type="tel" value={formData.senderContact}
-                        onChange={e => setFormData({ ...formData, senderContact: e.target.value })}
-                        placeholder="09XX-XXX-XXXX" />
-                      <p id={`${formId}-contact-hint`} className="field-hint">Optional SMS tracking updates for external senders.</p>
-                    </div>
-                  </div>
-                  {!isOfficeUser && (
-                    <div className="sender-notification-options">
-                      <label className="checkbox-row">
-                        <input
-                          type="checkbox"
-                          checked={formData.notifySender}
-                          onChange={e => setFormData({ ...formData, notifySender: e.target.checked })}
-                        />
-                        Send SMS tracking updates when a contact number is provided
-                      </label>
-                    </div>
-                  )}
-                  <div className="form-group">
-                    <label htmlFor={`${formId}-remarks`} className="form-label">
-                      <MessageSquare size={12} style={{ marginRight: '0.25rem' }} />Remarks
-                    </label>
-                    <textarea id={`${formId}-remarks`} aria-describedby={`${formId}-remarks-hint`} className="form-input" value={formData.remarks}
-                      onChange={e => setFormData({ ...formData, remarks: e.target.value })}
-                      placeholder="Additional notes" rows={2} style={{ resize: 'vertical' }} />
-                    <p id={`${formId}-remarks-hint`} className="field-hint">Optional internal note for context, instructions, or special handling.</p>
-                  </div>
-                </div>
-
-                <div className="form-group" style={{ marginTop: '1rem' }}>
-                  <label htmlFor={`${formId}-attachment`} className="form-label">
-                    <Upload size={12} style={{ marginRight: '0.25rem' }} />
-                    Scanned File Attachment <span className="required-mark">*</span>
-                  </label>
-                  {formScannedFiles.length > 0 && (
-                    <div className="attachment-list" style={{ marginBottom: '0.65rem' }}>
-                      {formScannedFiles.map((file) => (
-                        <div key={file.id} className="attachment-item">
-                          <div className="attachment-link" style={{ cursor: 'default' }}>
-                            <Paperclip size={14} />
-                            <span>{file.name}</span>
-                          </div>
-                          <button
-                            type="button"
-                            className="attachment-remove"
-                            onClick={() => {
-                              setFormScannedFiles((prev) => prev.filter((item) => item.id !== file.id));
-                              setDocumentFormErrors((prev) => clearFieldError(prev, 'attachmentFile'));
-                            }}
-                            title="Remove scanned file"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  <input required={!formScannedFiles.length} id={`${formId}-attachment`} aria-describedby={`${formId}-attachment-hint${documentFormErrors.attachmentFile ? ` ${formId}-attachment-error` : ''}`} aria-invalid={Boolean(documentFormErrors.attachmentFile)}
-                    className={`form-input${documentFormErrors.attachmentFile ? ' is-invalid' : ''}`}
-                    type="file"
-                    accept="image/*,.pdf"
-                    onChange={e => {
-                      setAttachmentFile(e.target.files?.[0] || null);
+                <RegistrationFields id={formId} values={formData} errors={documentFormErrors}
+                  offices={offices} origin={currentUser?.officeId || formData.currentOfficeId} mayor={mayorsOfficeId}
+                  documentTypes={documentTypes} isOtherType={isOtherDocumentType(selectedDocumentTypeId)}
+                  internal={isOfficeUser} chooseDirection={currentRole === 'admin'}
+                  edit={Boolean(editDoc)} showNotifySender={!isOfficeUser}
+                  onChange={(field, value) => {
+                    setFormData(prev => ({ ...prev, [field]: value }));
+                    setDocumentFormErrors(prev => clearFieldError(prev, field));
+                    setDocumentFormErrorSummary('');
+                  }}>
+                  <RegistrationAttachment id={`${formId}-attachment`} files={formScannedFiles} selected={attachmentFile}
+                    error={documentFormErrors.attachmentFile}
+                    onSelect={file => {
+                      setAttachmentFile(file);
                       setDocumentFormErrors(prev => clearFieldError(prev, 'attachmentFile'));
-                      if (documentFormErrorSummary) setDocumentFormErrorSummary('');
+                      setDocumentFormErrorSummary('');
                     }}
-                  />
-                  {documentFormErrors.attachmentFile && (
-                    <p id={`${formId}-attachment-error`} className="form-field-error">{documentFormErrors.attachmentFile}</p>
-                  )}
-                  {attachmentFile && (
-                    <div className="attachment-item" style={{ marginTop: '0.45rem' }}>
-                      <p className="field-hint" style={{ margin: 0, flex: 1 }}>
-                        New file selected: {attachmentFile.name}
-                      </p>
-                      <button
-                        type="button"
-                        className="attachment-remove"
-                        onClick={() => setAttachmentFile(null)}
-                        title="Clear selected file"
-                      >
-                        <X size={14} />
-                      </button>
-                    </div>
-                  )}
-                  <p id={`${formId}-attachment-hint`} className="field-hint" style={{ marginTop: '0.35rem' }}>
-                    Attach a scanned image or PDF. You can remove existing files above, then add a replacement if needed.
-                  </p>
-                </div>
+                    onRemove={fileId => {
+                      setFormScannedFiles(prev => prev.filter(file => file.id !== fileId));
+                      setDocumentFormErrors(prev => clearFieldError(prev, 'attachmentFile'));
+                    }} />
+                </RegistrationFields>
               </div>
               <div className="modal-footer">
                 <button type="button" className="btn btn-secondary" disabled={isSavingDocument} onClick={() => setShowForm(false)}>Cancel</button>
                 <button type="submit" className="btn btn-primary" disabled={isSavingDocument} aria-busy={isSavingDocument}>
                   {isSavingDocument ? 'Saving…' : editDoc
-                    ? 'Update'
-                    : (isOfficeUser ? 'Send Document' : 'Create Document')}
+                    ? 'Save changes'
+                    : (isOfficeUser ? 'Send document' : 'Register document')}
                 </button>
               </div>
             </form>
@@ -2064,7 +1797,7 @@ const DocumentList = ({
                   <input id={`${formId}-route-office`} className="form-input" value={getOfficeName(routeDoc.currentOfficeId)} readOnly />
                 </div>
                 <div className="form-group">
-                  <label htmlFor={`${formId}-route-custody`} className="form-label">Custody office *</label>
+                  <label htmlFor={`${formId}-route-custody`} className="form-label">Destination office <span className="required-mark">*</span></label>
                   <select id={`${formId}-route-custody`} className="form-select" required
                     value={sendCustodyOfficeId} disabled={isSendingDocument || Boolean(routeAttempt)}
                     aria-invalid={Boolean(routeError && !sendCustodyOfficeId)}
@@ -2074,14 +1807,22 @@ const DocumentList = ({
                       setSendCopyOfficeIds(previous => previous.filter(id => id !== event.target.value));
                     }}>
                     <option value="">Choose the receiving office</option>
-                    {offices.filter(office => office.id !== routeDoc.currentOfficeId).map(office => <option key={office.id} value={office.id}>{office.name}</option>)}
+                    {offices.filter(office => {
+                      if (office.id === routeDoc.currentOfficeId) return false;
+                      if (waitingForMayor(routeDoc)) return office.id === mayorsOfficeId;
+                      if (routeDoc.mayorRequirement && !routeDoc.destinationReceiptConfirmed && routeDoc.requiredDestinationOfficeId) {
+                        return office.id === routeDoc.requiredDestinationOfficeId;
+                      }
+                      return true;
+                    })
+                      .map(office => <option key={office.id} value={office.id}>{office.name}</option>)}
                   </select>
                   <p id={`${formId}-route-custody-hint`} className="field-hint">
                     This office takes custody after confirming receipt.
                     {routeDoc.sendQueue?.length > 0 && ` Planned next offices: ${routeDoc.sendQueue.map(getOfficeName).join(', ')}. Choose custody explicitly.`}
                   </p>
                 </div>
-                <div className="form-group">
+                {!waitingForMayor(routeDoc) && <div className="form-group">
                   <div id={`${formId}-route-copies-label`} className="form-label">Copy recipients (optional)</div>
                   <div role="group" aria-labelledby={`${formId}-route-copies-label`} aria-describedby={`${formId}-route-copies-hint`} style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', maxHeight: '220px', overflow: 'auto' }}>
                     {offices
@@ -2110,7 +1851,7 @@ const DocumentList = ({
                   <p id={`${formId}-route-copies-hint`} className="field-hint">
                     Copy recipients confirm receipt independently. They do not take custody.
                   </p>
-                </div>
+                </div>}
               </div>
               <div className="modal-footer">
                 <button type="button" className="btn btn-secondary" disabled={isSendingDocument} onClick={closeRouteModal}>{routeAttempt ? 'Close' : 'Cancel'}</button>

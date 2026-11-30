@@ -14,7 +14,24 @@ const canSendDocument = ({ requiresMayorApproval, mayorApprovalCleared }) => (
   !requiresMayorApproval || Boolean(mayorApprovalCleared)
 );
 
+const mayorRequirements = ['direct', 'approval', 'signature'];
+const typeMayorRequirement = (type) => type?.mayorRequirement || (type?.requiresMayorApproval ? 'signature' : 'direct');
+const effectiveMayorRequirement = (typeRequirement, action) => {
+  if (typeRequirement === 'signature' || action === 'signature') return 'signature';
+  return typeRequirement === 'approval' || action === 'approval' ? 'approval' : 'direct';
+};
+const resolveMayorRequirement = async (doc, findType) => {
+  if (doc.mayorRequirement) return doc.mayorRequirement;
+  if (['For Signing', 'For Signature'].some(status => [doc.status, doc.preTransitStatus].includes(status))) return 'signature';
+  return effectiveMayorRequirement(
+    doc.documentTypeId ? typeMayorRequirement(await findType(doc.documentTypeId)) : 'direct',
+    doc.requestedMayorAction,
+  );
+};
+const localReceiptPending = doc => doc.localReceiptRequired && !doc.localReceiptConfirmed;
+
 const destinationReceiptProblem = (doc) => {
+  if (localReceiptPending(doc)) return 'Confirm receipt at this office before closing this document.';
   if (doc.requiredDestinationOfficeId == null && doc.routePlan?.length > 1) {
     return 'Review the registered destination for this historical route before closing it.';
   }
@@ -44,12 +61,12 @@ const buildInitialOfficeRoute = ({
   destinationOfficeId,
   mayorsOfficeId,
   requiresMayorReception = false,
-  requiresMayorApproval,
-  sentBy,
-  sentAt,
+  requiresMayorApproval = false,
+  mayorRequirement = requiresMayorApproval ? 'signature' : 'direct',
 }) => {
   const hasDestination = Boolean(destinationOfficeId && destinationOfficeId !== originOfficeId);
-  const firstDestination = (requiresMayorReception || requiresMayorApproval) && mayorsOfficeId !== originOfficeId
+  const needsDecision = mayorRequirement !== 'direct';
+  const firstDestination = (requiresMayorReception || needsDecision) && mayorsOfficeId !== originOfficeId
     ? mayorsOfficeId
     : (hasDestination ? destinationOfficeId : '');
   const routeDestinations = [];
@@ -60,7 +77,8 @@ const buildInitialOfficeRoute = ({
   return {
     currentOfficeId: originOfficeId,
     destinationOfficeId: firstDestination || originOfficeId,
-    status: requiresMayorApproval && firstDestination === mayorsOfficeId ? 'For Signing' : 'Received',
+    status: mayorRequirement === 'signature' ? 'For Signing' : 'Received',
+    localReceiptRequired: !firstDestination || (needsDecision && originOfficeId === mayorsOfficeId),
     routePlan,
     routeStep: 0,
     firstDestinationOfficeId: firstDestination,
@@ -96,7 +114,8 @@ const buildSendTransition = ({
     throw err;
   }
   const existingRoutePlan = Array.isArray(document.routePlan) ? [...document.routePlan] : [];
-  const sourceIndex = existingRoutePlan.lastIndexOf(fromOfficeId);
+  const sourceIndex = existingRoutePlan[document.routeStep] === fromOfficeId
+    ? document.routeStep : existingRoutePlan.lastIndexOf(fromOfficeId);
   const routePlan = existingRoutePlan.length ? existingRoutePlan : [fromOfficeId];
   const currentRouteIndex = sourceIndex >= 0 ? sourceIndex : routePlan.length - 1;
   const plannedAfterSource = new Set(routePlan.slice(currentRouteIndex + 1));
@@ -160,7 +179,7 @@ const buildReceiveTransition = ({
   receivedAt = new Date().toISOString(),
 }) => {
   const routePlan = Array.isArray(document.routePlan) ? document.routePlan : [];
-  const destinationIndex = routePlan.lastIndexOf(toOfficeId);
+  const destinationIndex = routePlan.indexOf(toOfficeId, (Number(document.routeStep) || 0) + 1);
   const nextRouteStep = destinationIndex >= 0
     ? destinationIndex
     : Math.min((Number(document.routeStep) || 0) + 1, Math.max(routePlan.length - 1, 0));
@@ -190,6 +209,11 @@ const buildReceiveTransition = ({
 
 module.exports = {
   destinationReceiptProblem,
+  mayorRequirements,
+  typeMayorRequirement,
+  effectiveMayorRequirement,
+  resolveMayorRequirement,
+  localReceiptPending,
   buildInitialOfficeRoute,
   normalizePriorityLevel,
   getStatusAfterSend,

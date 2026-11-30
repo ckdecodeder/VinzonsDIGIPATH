@@ -1,8 +1,10 @@
 import { manilaDate, formatPhilippinesDateTime as formatDateTime, formatPhilippinesDateParts } from '../utils/philippinesDateTime.js';
-import React, { useEffect, useState, useId } from "react";
+import React, { useEffect, useState, useId, useRef } from "react";
 import { documentService } from '../api/documentService';
 import { canArchiveDocument } from '../utils/documentActionRules.js';
 import { focusFormError } from '../utils/formAccessibility';
+import { createSubmissionGate } from '../utils/submissionGate';
+import { getDocumentFiles } from '../utils/documentFiles';
 import PageShell from "../components/PageShell";
 import ModalOverlay from "../components/ModalOverlay";
 import ScannedPreviewModal from "../components/ScannedPreviewModal";
@@ -104,10 +106,14 @@ const ArchiveList = ({
   const [reviewDoc, setReviewDoc] = useState(null);
   const [archiveError, setArchiveError] = useState('');
   const [saving, setSaving] = useState(false);
-  const [confirmed, setConfirmed] = useState(false);
+  const archiveGate = useRef(null);
+  if (!archiveGate.current) archiveGate.current = createSubmissionGate(setSaving);
+  const [finalAttachmentId, setFinalAttachmentId] = useState('');
+  const reviewFiles = getDocumentFiles(reviewDoc).filter(file => file.id);
+  const finalFile = reviewFiles.find(file => file.id === finalAttachmentId);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
-    setReviewDoc(null); setArchiveError(''); setConfirmed(false);
+    setReviewDoc(null); setArchiveError('');
     if (!showForm || !formData.documentId) return;
     const controller = new AbortController();
     documentService.getById(formData.documentId, { signal: controller.signal })
@@ -133,26 +139,6 @@ const ArchiveList = ({
   const getOfficeName = (officeId) => {
     const office = offices.find((o) => o.id === officeId);
     return office ? office.name : "Unknown Office";
-  };
-
-  const getDocumentFiles = (doc) => {
-    if (!doc) return [];
-    if (doc.scannedFiles?.length) return doc.scannedFiles;
-    if (doc.scannedImageUrl) {
-      return [
-        {
-          id: `${doc.id}-scan`,
-          name: `${doc.trackingNumber || doc.id}-scan.jpg`,
-          type: "image/jpeg",
-          url: doc.scannedImageUrl.startsWith("data:") ? undefined : doc.scannedImageUrl,
-          dataUrl: doc.scannedImageUrl.startsWith("data:") ? doc.scannedImageUrl : undefined,
-          uploadedAt: doc.dateReceived,
-          uploadedBy: null,
-          source: "camera",
-        },
-      ];
-    }
-    return [];
   };
 
   const openPreview = (file, doc) => {
@@ -283,18 +269,19 @@ const ArchiveList = ({
   const handleSubmit = async e => {
     e.preventDefault();
     const formElement = e.currentTarget;
-    if (saving || !confirmed || reviewDoc?.id !== formData.documentId) return;
-    setSaving(true); setArchiveError('');
-    try {
-      await onAdd(formData);
-      setShowForm(false);
-      setFormData(previous => ({ ...previous, documentId: '' }));
-    } catch (error) {
-      setArchiveError(error.message || 'Could not archive this document. Review the attachment and try again.');
-      focusFormError(formElement);
-    } finally {
-      setSaving(false);
-    }
+    if (!finalFile || reviewDoc?.id !== formData.documentId) return;
+    return archiveGate.current(async () => {
+      setArchiveError('');
+      try {
+        await onAdd({ ...formData, finalAttachmentId });
+        setShowForm(false);
+        setFormData(previous => ({ ...previous, documentId: '' }));
+        setFinalAttachmentId('');
+      } catch (error) {
+        setArchiveError(error.message || 'Could not archive this document. Review the attachment and try again.');
+        focusFormError(formElement);
+      }
+    });
   };
   const archivableDocs = documents.filter(
     (d) =>
@@ -592,8 +579,12 @@ const ArchiveList = ({
 
                     <div className="document-detail-section">
                       <h4>
-                        <Paperclip size={14} /> Scanned Paper
+                        <Paperclip size={14} /> Attachments
                       </h4>
+                      {!archive.finalAttachmentId && <p className="field-hint">Final version was not recorded for this archive.</p>}
+                      {archive.finalAttachmentId && detailDocument?.id === archive.documentId
+                        && !files.some(file => file.id === archive.finalAttachmentId)
+                        && <p className="field-hint">The archived final attachment is unavailable.</p>}
                       {files.length ? (
                         <div className="attachment-list">
                           {files.map((file) => (
@@ -606,6 +597,7 @@ const ArchiveList = ({
                                 <Eye size={14} />
                                 <span>{file.name}</span>
                               </button>
+                              {file.id === archive.finalAttachmentId && <strong>Final copy</strong>}
                               <ArchiveDownload file={file} />
                             </div>
                           ))}
@@ -658,7 +650,7 @@ const ArchiveList = ({
         <ModalOverlay aria-labelledby={`${formId}-form-title`} onClose={() => !saving && setShowForm(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h2 id={`${formId}-form-title`}>Archive a Document</h2>
+              <h2 id={`${formId}-form-title`}>Archive document</h2>
               <button aria-label="Close dialog" className="btn-icon" onClick={() => !saving && setShowForm(false)}>
                 <X size={18} />
               </button>
@@ -671,9 +663,10 @@ const ArchiveList = ({
                     className="form-select"
                     aria-describedby={`${formId}-document-hint`}
                     id="archive-document" disabled={saving} value={formData.documentId}
-                    onChange={(e) =>
-                      setFormData({ ...formData, documentId: e.target.value })
-                    }
+                    onChange={(e) => {
+                      setFormData({ ...formData, documentId: e.target.value });
+                      setFinalAttachmentId('');
+                    }}
                     required
                   >
                     <option value="">Select a document</option>
@@ -690,10 +683,21 @@ const ArchiveList = ({
                 </div>
                 {formData.documentId && <section className="archive-review">
                   <h3>Final copy</h3>
-                  {reviewDoc?.id === formData.documentId ? <>
-                    {getDocumentFiles(reviewDoc).map(file => <button key={file.id || file.name} type="button" className="attachment-link" disabled={saving} onClick={() => openPreview(file, reviewDoc)}><Eye size={16} />{file.name}</button>)}
-                    {getDocumentFiles(reviewDoc).length ? <label><input type="checkbox" checked={confirmed} disabled={saving} onChange={e => setConfirmed(e.target.checked)} /> I confirm the final copy is attached.</label> : <p>Attach the final copy in Documents before archiving.</p>}
-                  </> : !archiveError && <p role="status">Loading attachments…</p>}
+                  {reviewDoc?.id === formData.documentId ? (
+                    reviewFiles.length ? (
+                      <div className="form-group">
+                        <label htmlFor={`${formId}-final-copy`} className="form-label">Final attachment <span className="required-mark">*</span></label>
+                        <select id={`${formId}-final-copy`} className="form-select" required disabled={saving}
+                          value={finalFile?.id || ''} onChange={e => setFinalAttachmentId(e.target.value)}>
+                          <option value="">Select the final attachment</option>
+                          {reviewFiles.map(file => <option key={file.id} value={file.id}>{file.name}</option>)}
+                        </select>
+                        {finalFile && <button type="button" className="attachment-link" disabled={saving} onClick={() => openPreview(finalFile, reviewDoc)}>
+                          <Eye size={16} /> Preview selected attachment
+                        </button>}
+                      </div>
+                    ) : <p>Attach the final copy in Documents before archiving.</p>
+                  ) : !archiveError && <p role="status">Loading attachments…</p>}
                   {archiveError && <div role="alert" data-form-error tabIndex={-1}>{archiveError} <button type="button" className="btn btn-secondary" onClick={() => setRetry(n => n + 1)}>Reload attachments</button></div>}
                 </section>}
                 <div className="form-grid">
@@ -738,7 +742,7 @@ const ArchiveList = ({
                 >
                   Cancel
                 </button>
-                <button type="submit" disabled={saving || !confirmed || !reviewDoc || reviewDoc.id !== formData.documentId} className="btn btn-primary">
+                <button type="submit" disabled={saving || !finalFile || reviewDoc?.id !== formData.documentId} className="btn btn-primary">
                   {saving ? "Archiving…" : "Archive document"}
                 </button>
               </div>

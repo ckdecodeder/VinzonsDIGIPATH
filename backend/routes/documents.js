@@ -1,7 +1,7 @@
 const { manilaDate, validDate, municipalTimestampRange } = require('../utils/municipalDate');
 const express = require('express');
 const router = express.Router();
-const { Document, Transmission, Archive, DeviceEvent, Command, Notification, Office, User, DocumentType } = require('../models');
+const { Document, Transmission, Archive, DeviceEvent, Command, Notification, Office, DocumentType } = require('../models');
 const { protect, allowRoles } = require('../middleware/auth');
 const {
   asyncHandler,
@@ -28,20 +28,24 @@ const {
   buildInitialOfficeRoute,
   destinationReceiptProblem,
   normalizePriorityLevel,
-  canSendDocument,
+  effectiveMayorRequirement,
+  localReceiptPending,
+  resolveMayorRequirement,
+  typeMayorRequirement,
   buildResubmissionUpdates,
 } = require('../utils/documentRouting');
 const { sendHandoffs } = require('../utils/documentHandoffs');
 const { withModelTransaction } = require('../utils/transactionContext');
 const { snapshotGuard, assertCurrentCustody } = require('../utils/workflowGuard');
 const { workflowOperation } = require('../utils/workflowOperation');
+const { verifyRetainedArchiveCopies } = require('../utils/archiveWorkflow');
 
 const adminOnly = allowRoles('Admin');
 const allRoles = allowRoles('Admin', 'Mayor', 'Receptionist', 'Office');
 const approvalRoles = allowRoles('Admin', 'Mayor');
 const scannerRoles = allowRoles('Admin', 'Receptionist');
 const documentCreateRoles = allowRoles('Admin', 'Receptionist', 'Office');
-const sendRoles = allowRoles('Admin', 'Mayor', 'Office');
+const sendRoles = allRoles;
 
 const updateOptions = { new: true, runValidators: true };
 const intakeStatuses = ['Pending Review', 'Approved', 'Rejected', 'Returned to Sender'];
@@ -58,16 +62,10 @@ const runPostSaveSideEffects = async (label, fn) => {
   }
 };
 
-const findMayorsOfficeId = async () => {
-  const offices = await Office.find({}).lean();
+const findMayorsOfficeId = async (directory) => {
+  const offices = directory || await Office.find({}).lean();
   const mayorOffice = (offices || []).find((office) => /mayor/i.test(office.name || ''));
   return mayorOffice?.id || 'OFF-001';
-};
-
-const findReceptionOfficeId = async (fallbackId = '') => {
-  const receptionist = await User.findOne({ role: 'Receptionist' }).lean();
-  if (receptionist?.officeId) return receptionist.officeId;
-  return fallbackId || 'OFF-001';
 };
 
 const getOfficeLabel = async (officeId) => {
@@ -75,20 +73,21 @@ const getOfficeLabel = async (officeId) => {
   return office?.name || officeId || 'Unknown office';
 };
 
-const requiresMayorApprovalFor = async (doc) => {
-  if (doc.requestedMayorAction === 'signature') return true;
-  if (!doc.documentTypeId) return false;
-  const docType = await DocumentType.findOne({ id: doc.documentTypeId }).lean();
-  return Boolean(docType?.requiresMayorApproval);
+const mayorRequirementFor = doc => resolveMayorRequirement(doc, id => DocumentType.findOne({ id }).lean());
+
+const mayorDecisionUpdates = async (doc, decision) => {
+  const requirement = await mayorRequirementFor(doc);
+  if (decision === 'signature' && requirement === 'direct' && !doc.mayorRequirement) return { status: 'Signed' };
+  if (requirement !== decision) {
+    throw createHttpError(requirement === 'signature' ? 'This document requires a Mayor signature.' : 'This document does not require this Mayor decision.', 409);
+  }
+  if (doc.currentOfficeId !== await findMayorsOfficeId()) throw createHttpError('Mayor office custody is required for this decision.', 409);
+  if (localReceiptPending(doc)) throw createHttpError('Confirm receipt before recording the Mayor decision.', 409);
+  if (doc.mayorApprovalCleared) throw createHttpError('The required Mayor decision is already recorded.', 409);
+  return decision === 'signature' ? { status: 'Signed', mayorApprovalCleared: true } : { mayorApprovalCleared: true };
 };
 
-const staysAtMayorForApproval = async (doc) => (
-  await requiresMayorApprovalFor(doc)
-  && doc.currentOfficeId === await findMayorsOfficeId()
-  && !doc.mayorApprovalCleared
-);
-
-const startDocumentHandoff = async (req, doc, toOfficeIds, transmissionType = 'Internal', deferredEffects = null) => {
+const startDocumentHandoff = async (req, doc, toOfficeIds, transmissionType = 'Internal', deferredEffects = null, officeId) => {
   const offices = await Office.find({}).lean();
   const knownOfficeIds = new Set((offices || []).map((office) => office.id));
   const invalidOfficeIds = toOfficeIds.filter((id) => !knownOfficeIds.has(id));
@@ -97,24 +96,15 @@ const startDocumentHandoff = async (req, doc, toOfficeIds, transmissionType = 'I
     err.status = 400;
     throw err;
   }
-  const requiresMayorApproval = await requiresMayorApprovalFor(doc);
-  const mayorsOfficeId = requiresMayorApproval || doc.intakeStatus === 'Pending Review' ? await findMayorsOfficeId() : '';
-  const isMayorApprovalHandoff = requiresMayorApproval
-    && !doc.mayorApprovalCleared
-    && doc.currentOfficeId !== mayorsOfficeId
-    && toOfficeIds.length === 1
-    && toOfficeIds[0] === mayorsOfficeId;
-  if (!canSendDocument({ requiresMayorApproval, mayorApprovalCleared: doc.mayorApprovalCleared }) && !isMayorApprovalHandoff) {
-    const err = new Error('Mayor approval must be recorded before routing this document onward');
-    err.status = 400;
-    throw err;
-  }
+  const requiresMayorApproval = (await mayorRequirementFor(doc)) !== 'direct';
+  const mayorsOfficeId = await findMayorsOfficeId(offices);
   const sentAt = new Date().toISOString();
   const fromOffice = await getOfficeLabel(doc.currentOfficeId || doc.originOfficeId);
   const officeLabels = new Map(offices.map((office) => [office.id, office.name]));
   const result = await sendHandoffs({
     documentId: doc.id,
     fromOfficeId: doc.currentOfficeId,
+    officeId,
     toOfficeIds,
     sentBy: req.user.id,
     sentAt,
@@ -197,23 +187,8 @@ const assertValidDocumentUpdate = (req, existingDoc, updates) => {
     throw err;
   }
 
-  // Hardware scans start as Pending Review. Confirm & Register (Receptionist/Admin)
-  // finalizes metadata and may set Approved — same outcome as creating a manual receive.
-  // Mayor/Admin reject/approve of already-registered docs still must use /verify.
   if (updates.intakeStatus && updates.intakeStatus !== existingDoc.intakeStatus) {
-    const role = req.user?.role || '';
-    const nextStatus = updates.status || existingDoc.status;
-    const completingScannerRegistration =
-      existingDoc.intakeStatus === 'Pending Review'
-      && updates.intakeStatus === 'Approved'
-      && ['Receptionist', 'Admin'].includes(role)
-      && registrationStatuses.includes(normalizeWorkflowStatus(nextStatus, nextStatus));
-
-    if (!completingScannerRegistration) {
-      const err = new Error('Use the approval/rejection action to change intake review status');
-      err.status = isApprovalRole(req) ? 400 : 403;
-      throw err;
-    }
+    throw createHttpError('Use the registration or review action to change intake status.', isApprovalRole(req) ? 400 : 403);
   }
 
   const changedVerificationField = ['verifiedBy', 'verifiedAt', 'rejectionReason'].some(field =>
@@ -234,11 +209,7 @@ const assertValidDocumentUpdate = (req, existingDoc, updates) => {
     throw err;
   }
 
-  const isPendingRegistrationStatusChange = !isApprovalRole(req) &&
-    ['Pending Review', 'Rejected'].includes(existingDoc.intakeStatus || 'Approved') &&
-    registrationStatuses.includes(updates.status);
-
-  if (updates.status && updates.status !== existingDoc.status && !isApprovalRole(req) && !isPendingRegistrationStatusChange) {
+  if (updates.status && updates.status !== existingDoc.status && !isApprovalRole(req)) {
     const err = new Error('Only approval users can change document workflow status');
     err.status = 403;
     throw err;
@@ -246,9 +217,6 @@ const assertValidDocumentUpdate = (req, existingDoc, updates) => {
 
   if (updates.status && updates.status !== existingDoc.status) {
     assertCurrentCustody(req, existingDoc);
-    if (isPendingRegistrationStatusChange) {
-      return;
-    }
     if (existingDoc.intakeStatus !== 'Approved') {
       const err = new Error('Document must be approved before its workflow status can change');
       err.status = 400;
@@ -269,54 +237,31 @@ const assertValidDocumentUpdate = (req, existingDoc, updates) => {
   }
 };
 
-const normalizeDocumentPayload = async (req, body, { scanner = false } = {}) => {
+const normalizeDocumentPayload = async (req, body, { sourceOfficeId = getUserOfficeId(req) } = {}) => {
   validateSmsPreferences(body);
-  const userOfficeId = getUserOfficeId(req);
   const isOfficeUser = req.user?.role === 'Office';
-  const isReceptionist = req.user?.role === 'Receptionist';
-  const mayorsOfficeId = await findMayorsOfficeId();
+  const offices = await Office.find({}).lean();
+  const mayorsOfficeId = await findMayorsOfficeId(offices);
   const documentDirection = isOfficeUser
     ? 'Outgoing'
     : (!isApprovalRole(req)
       ? 'Incoming'
       : (body.documentDirection === 'Outgoing' ? 'Outgoing' : 'Incoming'));
 
-  let originOfficeId;
-  let currentOfficeId;
-  let destinationOfficeId;
-
-  if (isReceptionist || (scanner && !isApprovalRole(req))) {
-    // External documents are first recorded at reception; the selected office is the requested destination.
-    originOfficeId = userOfficeId;
-    currentOfficeId = userOfficeId;
-    destinationOfficeId = body.destinationOfficeId || '';
-  } else if (isOfficeUser) {
-    originOfficeId = userOfficeId;
-    currentOfficeId = userOfficeId;
-    destinationOfficeId = body.destinationOfficeId || '';
-  } else if (isApprovalRole(req)) {
-    originOfficeId = body.originOfficeId || body.currentOfficeId || userOfficeId;
-    currentOfficeId = body.currentOfficeId || body.destinationOfficeId || body.originOfficeId || userOfficeId;
-    destinationOfficeId = body.destinationOfficeId || '';
-  } else {
-    originOfficeId = userOfficeId;
-    currentOfficeId = userOfficeId;
-    destinationOfficeId = body.destinationOfficeId || '';
+  const originOfficeId = sourceOfficeId;
+  const registeredDestination = normalizeText(body.destinationOfficeId);
+  if (!offices.some(office => office.id === originOfficeId)) {
+    throw createHttpError('Register this document from an assigned office.', 403);
   }
-
-  const requestsMayorAction = isOfficeUser && destinationOfficeId === mayorsOfficeId;
+  if (typeof registeredDestination !== 'string' || !offices.some(office => office.id === registeredDestination)) {
+    throw createHttpError('Select a valid destination office before registering.', 400);
+  }
+  const requestsMayorAction = isOfficeUser && registeredDestination === mayorsOfficeId;
   const requestedMayorAction = requestsMayorAction ? body.requestedMayorAction : null;
-  if (requestsMayorAction && !['information', 'signature'].includes(requestedMayorAction)) {
+  if (requestsMayorAction && !['information', 'approval', 'signature'].includes(requestedMayorAction)) {
     throw createHttpError('Choose the requested Mayor action before sending.', 400);
   }
-  const registeredDestination = destinationOfficeId;
   const now = new Date().toISOString();
-  const requestedIntakeStatus = isApprovalRole(req) && intakeStatuses.includes(body.intakeStatus)
-    ? body.intakeStatus
-    : 'Approved';
-  const requestedStatus = normalizeWorkflowStatus(body.status);
-  const canSetInitialStatus = isApprovalRole(req);
-  const registrationStatus = canSetInitialStatus && registrationStatuses.includes(requestedStatus) ? requestedStatus : 'Received';
 
   // Document type is for outsiders only; internal office docs get a placeholder type.
   let documentTypeId = body.documentTypeId;
@@ -324,69 +269,39 @@ const normalizeDocumentPayload = async (req, body, { scanner = false } = {}) => 
     documentTypeId = 'DT-INTERNAL';
   }
 
-  // Phase 2 — Mayor Gate & Route Plan Setup
-  let docType = null;
-  if (documentTypeId) {
-    docType = await DocumentType.findOne({ id: documentTypeId }).lean();
-    if (!docType && isReceptionist && !scanner) throw createHttpError('Select a current document type before registering.', 400);
+  const docType = documentTypeId ? await DocumentType.findOne({ id: documentTypeId }).lean() : null;
+  if (!docType && !(isOfficeUser && documentTypeId === 'DT-INTERNAL')) {
+    throw createHttpError('Select a current document type before registering.', 400);
+  }
+  const mayorRequirement = effectiveMayorRequirement(typeMayorRequirement(docType), requestedMayorAction);
+  if (!docType?.mayorRequirement && docType?.requiresMayorReception && mayorRequirement === 'direct' && registeredDestination !== mayorsOfficeId) {
+    throw createHttpError('Ask an Admin to classify this document type as Direct, Approval required, or Signature required before registering it.', 409);
+  }
+  if (mayorRequirement !== 'direct' && !offices.some(office => office.id === mayorsOfficeId)) {
+    throw createHttpError('The Mayor’s Office is unavailable for this required decision.', 409);
   }
   const sourceFiles = body.scannedFiles?.length ? body.scannedFiles : body.scannedImageUrl ? [{ name: 'scan', dataUrl: body.scannedImageUrl }] : [];
   const scannedFiles = await persistAttachments(req, sourceFiles);
-  const requiresMayorApproval = docType?.requiresMayorApproval || requestedMayorAction === 'signature';
-  const requiresMayorReception = docType?.requiresMayorReception || false;
-
-  let finalStatus = registrationStatus;
-  let initialRoute = null;
-
-  const startsAtOrigin = isOfficeUser || isReceptionist || scanner;
-  if (startsAtOrigin) {
-    initialRoute = buildInitialOfficeRoute({
-      originOfficeId,
-      destinationOfficeId,
-      mayorsOfficeId,
-      requiresMayorReception,
-      requiresMayorApproval,
-      sentBy: req.user?.id,
-      sentAt: now,
-    });
-    currentOfficeId = originOfficeId;
-    destinationOfficeId = initialRoute.firstDestinationOfficeId || destinationOfficeId;
-    finalStatus = initialRoute.status;
-  } else if (requiresMayorApproval) {
-    initialRoute = buildInitialOfficeRoute({
-      originOfficeId,
-      destinationOfficeId,
-      mayorsOfficeId,
-      requiresMayorReception: false,
-      requiresMayorApproval: true,
-      sentBy: req.user?.id,
-      sentAt: now,
-    });
-    finalStatus = 'For Signing';
-  } else {
-    initialRoute = buildInitialOfficeRoute({
-      originOfficeId,
-      destinationOfficeId,
-      mayorsOfficeId,
-      requiresMayorReception: false,
-      requiresMayorApproval: false,
-      sentBy: req.user?.id,
-      sentAt: now,
-    });
-    currentOfficeId = initialRoute.currentOfficeId;
-    finalStatus = initialRoute.status;
-  }
+  const initialRoute = buildInitialOfficeRoute({
+    originOfficeId,
+    destinationOfficeId: registeredDestination,
+    mayorsOfficeId,
+    mayorRequirement,
+  });
 
   return {
     ...body,
     id: generateId('DOC'),
-    requiredDestinationOfficeId: registeredDestination === originOfficeId && !initialRoute.firstDestinationOfficeId ? '' : registeredDestination,
+    requiredDestinationOfficeId: registeredDestination,
     destinationReceiptConfirmed: false,
+    localReceiptRequired: initialRoute.localReceiptRequired,
+    localReceiptConfirmed: false,
+    mayorRequirement,
     requestedMayorAction,
     trackingNumber: body.trackingNumber || generateTrackingNumber(),
     documentDirection,
-    status: finalStatus,
-    intakeStatus: requestedIntakeStatus,
+    status: initialRoute.status,
+    intakeStatus: 'Approved',
     priorityLevel: normalizePriorityLevel(body.priorityLevel),
     dateReceived: body.dateReceived || manilaDate(now),
     createdAt: now,
@@ -394,10 +309,10 @@ const normalizeDocumentPayload = async (req, body, { scanner = false } = {}) => 
     documentTypeId,
     documentTypeOther: normalizeText(body.documentTypeOther),
     originOfficeId,
-    intakeOfficeId: documentDirection === 'Incoming' ? (initialRoute?.intakeOfficeId || originOfficeId) : '',
+    intakeOfficeId: documentDirection === 'Incoming' ? originOfficeId : '',
     originOfficeOther: normalizeText(body.originOfficeOther),
-    currentOfficeId,
-    destinationOfficeId,
+    currentOfficeId: originOfficeId,
+    destinationOfficeId: initialRoute.localReceiptRequired ? originOfficeId : initialRoute.destinationOfficeId,
     destinationOfficeOther: normalizeText(body.destinationOfficeOther),
     rfidTag: '',
     lastDetectedOfficeId: '',
@@ -409,10 +324,10 @@ const normalizeDocumentPayload = async (req, body, { scanner = false } = {}) => 
     senderNotificationConsent: body.senderNotificationConsent !== undefined ? Boolean(body.senderNotificationConsent) : true,
     scannedFiles,
     scannedImageUrl: scannedFiles[0]?.url || scannedFiles[0]?.dataUrl || '',
-    sendHistory: startsAtOrigin ? initialRoute.sendHistory : (Array.isArray(body.sendHistory) ? body.sendHistory : []),
-    sendQueue: startsAtOrigin ? initialRoute.sendQueue : (Array.isArray(body.sendQueue) ? body.sendQueue : []),
-    routePlan: startsAtOrigin ? initialRoute.routePlan : (Array.isArray(body.routePlan) ? body.routePlan : []),
-    routeStep: startsAtOrigin ? initialRoute.routeStep : (Number(body.routeStep) || 0),
+    sendHistory: initialRoute.sendHistory,
+    sendQueue: initialRoute.sendQueue,
+    routePlan: initialRoute.routePlan,
+    routeStep: initialRoute.routeStep,
     // Never trust client-provided approval state during registration.
     mayorApprovalCleared: false,
     verifiedBy: '', verifiedAt: '', rejectionReason: '', completedAt: '', archivedAt: '', timeline: [],
@@ -425,9 +340,6 @@ router.use(protect);
 router.post('/scanner', scannerRoles, asyncHandler(async (req, res) => {
   const payload = req.body.document || req.body;
   requireFields(payload, ['subject', 'senderName']);
-  if (req.user?.role === 'Receptionist' && !normalizeText(payload.destinationOfficeId)) {
-    return res.status(400).json({ message: 'Select a destination office before registering the scanned document' });
-  }
 
   const now = new Date().toISOString();
 
@@ -444,7 +356,7 @@ router.post('/scanner', scannerRoles, asyncHandler(async (req, res) => {
   const documentPayload = await normalizeDocumentPayload(req, {
     ...payload,
     scannedFiles: rawScannedFiles,
-  }, { scanner: true });
+  });
 
   const officeId = documentPayload.currentOfficeId;
 
@@ -471,7 +383,7 @@ router.post('/scanner', scannerRoles, asyncHandler(async (req, res) => {
   const deferred = [];
   await withModelTransaction(Document._Model, async () => {
     await doc.save();
-    if (initialDestinations.length && !(await staysAtMayorForApproval(doc))) {
+    if (initialDestinations.length && !localReceiptPending(doc)) {
       const handoff = await startDocumentHandoff(req, doc, initialDestinations, 'External', deferred);
       savedDoc = handoff.document;
       transmission = handoff.transmission;
@@ -538,13 +450,13 @@ router.post('/:id/register-scan', scannerRoles, asyncHandler(async (req, res) =>
     const pages = retake ? commandIds.map(id => byId.get(id).payload.retakePage) : originals;
     if (pages.length !== commandIds.length || pages.some((page, i) => !page?.storagePath || page.id !== `SCANPAGE_${commandIds[i]}`)) throw createHttpError('The batch has an incomplete page.', 409);
 
-    const registration = await normalizeDocumentPayload(req, { ...fields, originOfficeId: doc.currentOfficeId,
-      currentOfficeId: doc.currentOfficeId, intakeStatus: 'Approved', trackingNumber: doc.trackingNumber }, { scanner: true });
+    const registration = await normalizeDocumentPayload(req, fields, { sourceOfficeId: doc.currentOfficeId });
     const pdf = { ...registration.scannedFiles[0], pages };
     const otherFiles = (doc.scannedFiles || []).filter(file => !getScannerPages([file]).length);
     for (const field of ['subject', 'senderName', 'senderContact', 'senderEmail', 'documentTypeId', 'documentTypeOther',
       'documentDirection', 'originOfficeOther', 'destinationOfficeId', 'status', 'priorityLevel', 'dateReceived',
-      'notifySender', 'senderNotificationConsent', 'senderNotificationChannels', 'remarks', 'scannedText', 'routePlan', 'routeStep', 'requiredDestinationOfficeId', 'destinationReceiptConfirmed']) {
+      'notifySender', 'senderNotificationConsent', 'senderNotificationChannels', 'remarks', 'scannedText', 'routePlan', 'routeStep',
+      'requiredDestinationOfficeId', 'destinationReceiptConfirmed', 'mayorRequirement', 'localReceiptRequired', 'localReceiptConfirmed']) {
       if (registration[field] !== undefined) doc[field] = registration[field];
     }
     doc.scannedFiles = [pdf, ...otherFiles];
@@ -556,7 +468,7 @@ router.post('/:id/register-scan', scannerRoles, asyncHandler(async (req, res) =>
       'Confirmed the scanned pages and intake details.', doc.currentOfficeId, key)];
     await doc.save();
     const firstDestination = doc.routePlan?.[1];
-    if (firstDestination && !(await staysAtMayorForApproval(doc))) {
+    if (firstDestination && !localReceiptPending(doc)) {
       return (await startDocumentHandoff(req, doc, [firstDestination], 'External', deferred)).document;
     }
     return doc;
@@ -594,20 +506,6 @@ router.get('/:id', allRoles, asyncHandler(async (req, res) => {
 }));
 
 router.post('/', documentCreateRoles, asyncHandler(async (req, res) => {
-  if (['Office', 'Receptionist'].includes(req.user?.role)) {
-    const requestedDestination = normalizeText(req.body.destinationOfficeId);
-    if (typeof requestedDestination !== 'string' || !requestedDestination) {
-      return res.status(400).json({ message: 'Select a destination office before submitting the document' });
-    }
-    if (requestedDestination === getUserOfficeId(req)) {
-      return res.status(400).json({ message: 'Choose a different office than your own' });
-    }
-    const destination = await Office.findOne({ id: requestedDestination }).lean();
-    if (!destination) {
-      return res.status(400).json({ message: 'Select a valid destination office' });
-    }
-    req.body.destinationOfficeId = requestedDestination;
-  }
   requireFields(req.body, ['subject', 'senderName']);
   const hasAttachment = Boolean(
     (Array.isArray(req.body.scannedFiles) && req.body.scannedFiles.length)
@@ -617,27 +515,9 @@ router.post('/', documentCreateRoles, asyncHandler(async (req, res) => {
     return res.status(400).json({ message: 'A scanned file attachment is required' });
   }
   const documentPayload = await normalizeDocumentPayload(req, req.body);
-  const initialRouteTimeline = req.user?.role === 'Office'
-    ? documentPayload.sendHistory.map((event) => {
-      const destination = event.toOfficeId === documentPayload.destinationOfficeId
-        ? documentPayload.destinationOfficeId
-        : event.toOfficeId;
-      const tl = createTimelineEvent(
-        req,
-        'document_sent',
-        'Sent to office',
-        `Sent from ${event.fromOfficeId} to ${destination}`,
-        event.toOfficeId,
-        documentPayload.id,
-      );
-      tl.timestamp = event.sentAt;
-      return tl;
-    })
-    : [];
   const doc = new Document({
     ...documentPayload,
     timeline: [
-      ...(documentPayload.timeline || []),
       createTimelineEvent(
         req,
         documentPayload.scannedFiles?.length ? 'document_scanned' : 'document_received',
@@ -648,7 +528,6 @@ router.post('/', documentCreateRoles, asyncHandler(async (req, res) => {
         req.user?.role === 'Office' ? documentPayload.originOfficeId : documentPayload.currentOfficeId,
         documentPayload.id,
       ),
-      ...initialRouteTimeline,
     ],
   });
   let savedDoc = doc;
@@ -656,13 +535,11 @@ router.post('/', documentCreateRoles, asyncHandler(async (req, res) => {
   const deferred = [];
   await withModelTransaction(Document._Model, async () => {
     await doc.save();
-    if (['Office', 'Receptionist'].includes(req.user?.role)) {
-      const initialDestinations = (documentPayload.routePlan || []).slice(1, 2);
-      if (initialDestinations.length && !(await staysAtMayorForApproval(doc))) {
-        const handoff = await startDocumentHandoff(req, doc, initialDestinations, 'Internal', deferred);
-        savedDoc = handoff.document;
-        createdTransmission = handoff.transmission;
-      }
+    const initialDestinations = documentPayload.routePlan.slice(1, 2);
+    if (initialDestinations.length && !localReceiptPending(doc)) {
+      const handoff = await startDocumentHandoff(req, doc, initialDestinations, 'Internal', deferred);
+      savedDoc = handoff.document;
+      createdTransmission = handoff.transmission;
     }
   });
   for (const effect of deferred) await effect();
@@ -670,21 +547,11 @@ router.post('/', documentCreateRoles, asyncHandler(async (req, res) => {
   await runPostSaveSideEffects('create_log', () =>
     createLogEntry(req, 'document_received', `Registered document: ${doc.subject}`, doc.id));
   await runPostSaveSideEffects('create_notify', async () => {
-    if (req.user?.role === 'Receptionist' && !createdTransmission) {
+    if (!createdTransmission) {
       await createNotification({
         officeId: doc.currentOfficeId,
         title: 'Document registered',
-        message: `${doc.trackingNumber} was registered at Reception and is awaiting routing.`,
-        type: 'info',
-        referenceType: 'document',
-        referenceId: doc.id,
-        page: 'documents',
-      });
-    } else if (!['Office', 'Receptionist'].includes(req.user?.role)) {
-      await createNotification({
-        officeId: doc.currentOfficeId,
-        title: 'Document registered',
-        message: `${doc.trackingNumber} is ready for office workflow.`,
+        message: `${doc.trackingNumber} was registered and is awaiting receipt at this office.`,
         type: 'info',
         referenceType: 'document',
         referenceId: doc.id,
@@ -694,6 +561,31 @@ router.post('/', documentCreateRoles, asyncHandler(async (req, res) => {
   });
   broadcastDataInvalidate(['documents', 'logs', 'notifications']);
   res.status(201).json(savedDoc);
+}));
+
+router.post('/:id/receive-local', allRoles, asyncHandler(async (req, res) => {
+  if (req.body.confirmReceipt !== true) throw createHttpError('Confirm receipt before continuing.', 400);
+  const scoped = await assertCanAccessDocument(req, req.params.id);
+  const received = await withModelTransaction(Document._Model, async () => {
+    const doc = await Document.findOne({ id: scoped.id }).forUpdate();
+    if (!doc) throw createHttpError('Document no longer exists.', 404);
+    assertCurrentCustody(req, doc);
+    if (doc.localReceiptRequired && doc.localReceiptConfirmed) return doc;
+    if (!localReceiptPending(doc) || !registrationStatuses.includes(normalizeWorkflowStatus(doc.status))
+        || !['Approved', 'Pending Review'].includes(doc.intakeStatus)) {
+      throw createHttpError('This document is not awaiting receipt at its current office.', 409);
+    }
+    if (await Transmission.findOne({ documentId: doc.id, receivedBy: null }).lean()) {
+      throw createHttpError('Confirm the pending delivery instead.', 409);
+    }
+    return appendDocumentTimeline(doc.id, createTimelineEvent(req, 'document_received_local', 'Received at office',
+      'Confirmed receipt at the registering office.', doc.currentOfficeId, doc.id), {
+      localReceiptConfirmed: true,
+      ...(doc.currentOfficeId === doc.requiredDestinationOfficeId ? { destinationReceiptConfirmed: true } : {}),
+    });
+  });
+  broadcastDataInvalidate(['documents']);
+  res.json(received);
 }));
 
 router.put('/:id', allRoles, asyncHandler(async (req, res) => {
@@ -712,7 +604,7 @@ router.put('/:id', allRoles, asyncHandler(async (req, res) => {
         ? DocumentType.findOne({ id: req.body.documentTypeId }).lean()
         : null,
     ]);
-    if (currentType?.requiresMayorApproval || nextType?.requiresMayorApproval) {
+    if ([currentType, nextType].some(type => typeMayorRequirement(type) !== 'direct')) {
       return res.status(403).json({ message: 'Only an approval user can change a document type that affects Mayor approval' });
     }
   }
@@ -732,12 +624,14 @@ router.put('/:id', allRoles, asyncHandler(async (req, res) => {
   delete updates._id;
   delete updates.__v;
   delete updates.timeline;
-  for (const field of ['requestedMayorAction', 'requiredDestinationOfficeId', 'destinationReceiptConfirmed', 'sendHistory', 'sendQueue', 'routePlan', 'routeStep', 'preTransitStatus', 'lastRoutedAt']) delete updates[field];
-  // Current office still moves via route/receive/RFID only.
+  for (const field of ['requestedMayorAction', 'requiredDestinationOfficeId', 'destinationReceiptConfirmed', 'mayorRequirement',
+    'mayorApprovalCleared', 'localReceiptRequired', 'localReceiptConfirmed', 'sendHistory', 'sendQueue', 'routePlan',
+    'routeStep', 'preTransitStatus', 'lastRoutedAt']) delete updates[field];
+  // Only confirmed workflow receipts change the current office.
   delete updates.currentOfficeId;
   // While still in intake, allow From/To from the scanner form so the destined
   // office is stored (destination) without moving the physical current office.
-  const canSetIntakeOffices = (existingDoc.intakeStatus || 'Approved') === 'Pending Review';
+  const canSetIntakeOffices = !existingDoc.mayorRequirement && (existingDoc.intakeStatus || 'Approved') === 'Pending Review';
   if (!canSetIntakeOffices) {
     delete updates.originOfficeId;
     delete updates.destinationOfficeId;
@@ -756,9 +650,12 @@ router.put('/:id', allRoles, asyncHandler(async (req, res) => {
       || '';
   }
 
-  if (updates.status === 'Signed' && existingDoc.status !== 'Signed' && await requiresMayorApprovalFor(existingDoc)) {
-    if (existingDoc.currentOfficeId !== await findMayorsOfficeId()) throw createHttpError('Mayor office custody is required for signing.', 409);
-    updates.mayorApprovalCleared = true;
+  if (updates.status === 'Signed' && existingDoc.status !== 'Signed') {
+    Object.assign(updates, await mayorDecisionUpdates(existingDoc, 'signature'));
+  }
+  if (updates.status === 'Acknowledged' && existingDoc.status !== 'Acknowledged'
+      && (localReceiptPending(existingDoc) || (await mayorRequirementFor(existingDoc)) !== 'direct' && !existingDoc.mayorApprovalCleared)) {
+    throw createHttpError('Confirm receipt and record any required Mayor decision before acknowledging.', 409);
   }
   const timelineEvents = [];
   if (updates.status && updates.status !== existingDoc.status) {
@@ -826,7 +723,12 @@ router.put('/:id', allRoles, asyncHandler(async (req, res) => {
   };
   // Recheck the state and permission under the same lock used by routing/receipt/archive.
   const doc = await Document.findOneAndUpdate({ id: req.params.id }, updateCommand, {
-    ...updateOptions, validate: current => { snapshotGuard(req, existingDoc)(current); assertValidDocumentUpdate(req, current, requestedUpdates); },
+    ...updateOptions,
+    validate: async current => {
+      snapshotGuard(req, existingDoc)(current);
+      assertValidDocumentUpdate(req, current, requestedUpdates);
+      if (Array.isArray(updates.scannedFiles)) await verifyRetainedArchiveCopies(current, updates.scannedFiles);
+    },
   });
   if (!doc) return res.status(404).json({ message: 'Document not found' });
   await runPostSaveSideEffects('update_log', () => createLogEntry(req, 'document_updated', `Updated document: ${doc.subject}`, doc.id));
@@ -868,7 +770,19 @@ router.post('/:id/verify', approvalRoles, asyncHandler(async (req, res) => {
   const operation = workflowOperation(req, doc, intakeStatus === 'Approved' ? 'document_approved' : 'document_rejected');
   if (operation.recorded) return res.json(doc);
   assertCurrentCustody(req, doc);
+  if (!doc.mayorRequirement && doc.intakeStatus === 'Pending Review'
+    && (doc.timeline || []).some(event => event.action === 'hardware_scan')) {
+    throw createHttpError('Register the captured document before recording a review decision.', 409);
+  }
+  if (doc.localReceiptRequired && !doc.localReceiptConfirmed) {
+    throw createHttpError('Confirm receipt at this office before reviewing the document.', 409);
+  }
   const currentStatus = normalizeWorkflowStatus(doc.status, doc.status);
+  const rejecting = intakeStatus === 'Rejected';
+  if (rejecting && doc.mayorRequirement
+    && (doc.mayorRequirement === 'direct' || doc.mayorApprovalCleared || doc.currentOfficeId !== await findMayorsOfficeId())) {
+    throw createHttpError('Only a document awaiting a Mayor decision can be rejected here.', 409);
+  }
   const canReviewPending = doc.intakeStatus === 'Pending Review';
   const canRejectApproved = intakeStatus === 'Rejected'
     && doc.intakeStatus === 'Approved'
@@ -885,8 +799,9 @@ router.post('/:id/verify', approvalRoles, asyncHandler(async (req, res) => {
   }
 
   const now = new Date().toISOString();
-  const receptionOfficeId = doc.originOfficeId || await findReceptionOfficeId(getUserOfficeId(req));
-  const nextOfficeId = intakeStatus === 'Rejected' ? receptionOfficeId : doc.currentOfficeId;
+  const originOfficeId = doc.originOfficeId || doc.intakeOfficeId;
+  if (rejecting && !originOfficeId) throw createHttpError('The originating office must be confirmed before this document can be returned.', 409);
+  const nextOfficeId = rejecting ? originOfficeId : doc.currentOfficeId;
 
   const event = createTimelineEvent(
     req,
@@ -894,19 +809,28 @@ router.post('/:id/verify', approvalRoles, asyncHandler(async (req, res) => {
     intakeStatus === 'Approved' ? 'Document approved' : 'Document rejected',
     intakeStatus === 'Approved'
       ? `${doc.subject} approved by Mayor`
-      : `Rejected and returned to Reception: ${rejectionReason || doc.subject}`,
-    nextOfficeId,
+      : String(rejectionReason).trim(),
+    doc.currentOfficeId,
     doc.id,
   );
 
-  const savedDoc = await appendDocumentTimeline(doc.id, operation.event(event), {
-    intakeStatus,
-    verifiedBy: req.user.id,
-    verifiedAt: now,
-    rejectionReason: intakeStatus === 'Rejected' ? String(rejectionReason).trim() : '',
-    ...(intakeStatus === 'Rejected' ? { mayorApprovalCleared: false } : {}),
-    ...(intakeStatus === 'Rejected' ? { currentOfficeId: nextOfficeId, destinationOfficeId: nextOfficeId } : {}),
-  }, { validate: operation.validate });
+  const savedDoc = await withModelTransaction(Document._Model, async () => {
+    const reviewed = await appendDocumentTimeline(doc.id, operation.event(event), {
+      intakeStatus,
+      verifiedBy: req.user.id,
+      verifiedAt: now,
+      rejectionReason: rejecting ? String(rejectionReason).trim() : '',
+      ...(rejecting ? { mayorApprovalCleared: false, destinationReceiptConfirmed: false } : {}),
+    }, { validate: operation.validate });
+    if (!rejecting || nextOfficeId === reviewed.currentOfficeId) return reviewed;
+    const result = await sendHandoffs({
+      documentId: reviewed.id, fromOfficeId: reviewed.currentOfficeId, toOfficeIds: [nextOfficeId],
+      officeId: getUserOfficeId(req), sentBy: req.user.id, sentAt: now, returnToOrigin: true,
+      eventFor: item => createTimelineEvent(req, 'return_sent', 'Return sent to originating office',
+        'Awaiting confirmation of the return.', item.fromOfficeId, item.id),
+    });
+    return result.document;
+  });
 
   await runPostSaveSideEffects('verify_log', () => createLogEntry(
     req,
@@ -919,13 +843,13 @@ router.post('/:id/verify', approvalRoles, asyncHandler(async (req, res) => {
     title: intakeStatus === 'Approved' ? 'Document approved' : 'Document rejected',
     message: intakeStatus === 'Approved'
       ? `${doc.trackingNumber} can continue Mayor document actions.`
-      : `${doc.trackingNumber} was rejected and returned to Reception: ${String(rejectionReason).trim()}`,
+      : `${doc.trackingNumber} was rejected. ${nextOfficeId === doc.currentOfficeId ? 'Record the correction before resubmitting.' : 'Confirm receipt from the originating office.'}`,
     type: intakeStatus === 'Approved' ? 'success' : 'danger',
     referenceType: 'document',
     referenceId: doc.id,
     page: 'documents',
   }));
-  broadcastDataInvalidate(['documents', 'logs', 'notifications']);
+  broadcastDataInvalidate(['documents', 'transmissions', 'logs', 'notifications']);
   res.json(savedDoc);
 }));
 
@@ -933,7 +857,7 @@ router.post('/:id/resubmit', documentCreateRoles, asyncHandler(async (req, res) 
   const doc = await assertCanAccessDocument(req, req.params.id);
   const correctionNote = typeof req.body?.correctionNote === 'string' ? req.body.correctionNote.trim() : '';
   if (!correctionNote) throw createHttpError('Describe what was corrected before resubmitting.', 400);
-  const operation = workflowOperation(req, doc, 'document_resubmitted', { custody: !isApprovalRole(req) });
+  const operation = workflowOperation(req, doc, 'document_resubmitted');
   if (operation.recorded) return res.json(doc);
   if (!['Rejected', 'Returned to Sender'].includes(doc.intakeStatus)) {
     return res.status(400).json({ message: 'Only rejected or returned documents can be resubmitted for review' });
@@ -942,8 +866,12 @@ router.post('/:id/resubmit', documentCreateRoles, asyncHandler(async (req, res) 
   if (!registrationStatuses.includes(currentStatus) && currentStatus !== 'Returned to Sender') {
     return res.status(400).json({ message: `Only Received, For Signing, or For Filing documents can be resubmitted for review. Current status: ${doc.status}` });
   }
-  if (!isApprovalRole(req) && doc.currentOfficeId !== getUserOfficeId(req)) {
-    return res.status(403).json({ message: 'Only the current office can resubmit this document' });
+  assertCurrentCustody(req, doc);
+  if (doc.currentOfficeId !== (doc.originOfficeId || doc.intakeOfficeId)) {
+    throw createHttpError('The originating office must confirm the return before resubmission.', 409);
+  }
+  if (doc.documentDirection === 'Incoming' && doc.intakeStatus !== 'Returned to Sender') {
+    throw createHttpError('Record the return to the external sender before resubmission.', 409);
   }
 
   const reviewOffice = await findMayorsOfficeId();
@@ -962,6 +890,8 @@ router.post('/:id/resubmit', documentCreateRoles, asyncHandler(async (req, res) 
       {
         ...buildResubmissionUpdates(),
         destinationReceiptConfirmed: false,
+        localReceiptRequired: doc.currentOfficeId === reviewOffice,
+        localReceiptConfirmed: false,
         status: currentStatus === 'Returned to Sender' ? 'Received' : currentStatus,
         completedAt: '',
       },
@@ -1001,6 +931,7 @@ router.post('/:id/process-note', allRoles, asyncHandler(async (req, res) => {
   const note = normalizeText(req.body.note || '');
   const labels = {
     action_note: 'Action note',
+    approve_document: 'Approved by Mayor',
     sign_document: 'Signed',
     acknowledge_document: 'Acknowledged',
   };
@@ -1012,7 +943,7 @@ router.post('/:id/process-note', allRoles, asyncHandler(async (req, res) => {
     if (receiptProblem) throw createHttpError(receiptProblem, 409);
     if (!transmittableStatuses.includes(normalizeWorkflowStatus(doc.status)) || (doc.intakeStatus || 'Approved') !== 'Approved'
       || (doc.sendQueue || []).some(Boolean) || (doc.sendHistory || []).some(event => event.active)
-      || (await requiresMayorApprovalFor(doc) && !doc.mayorApprovalCleared)) {
+      || ((await mayorRequirementFor(doc)) !== 'direct' && !doc.mayorApprovalCleared)) {
       throw createHttpError('Finish required approvals and office handoffs before completing processing.', 409);
     }
     const deliveries = await Transmission.find({ documentId: doc.id }).lean();
@@ -1045,6 +976,7 @@ router.post('/:id/process-note', allRoles, asyncHandler(async (req, res) => {
   if (doc.intakeStatus !== 'Approved') {
     return res.status(400).json({ message: 'Document must be approved before workflow actions can be applied' });
   }
+  if (localReceiptPending(doc)) throw createHttpError('Confirm receipt before recording this action.', 409);
   if (!['Received', 'For Signing', 'For Signature', 'For Filing', 'Signed', 'Acknowledged'].includes(currentStatus)) {
     return res.status(400).json({ message: `Only received, for-signing, for-filing, signed, or acknowledged documents can be updated. Current status: ${doc.status}` });
   }
@@ -1054,17 +986,13 @@ router.post('/:id/process-note', allRoles, asyncHandler(async (req, res) => {
     if (!['Received', 'For Signing', 'For Signature'].includes(currentStatus)) {
       return res.status(400).json({ message: 'Only Received or For Signing documents can be marked Signed' });
     }
-    updates.status = 'Signed';
-    const docType = doc.documentTypeId
-      ? await DocumentType.findOne({ id: doc.documentTypeId }).lean()
-      : null;
-    if (docType?.requiresMayorApproval || doc.requestedMayorAction === 'signature') {
-      const mayorsOfficeId = await findMayorsOfficeId();
-      if (doc.currentOfficeId === mayorsOfficeId) updates.mayorApprovalCleared = true;
-    }
+    Object.assign(updates, await mayorDecisionUpdates(doc, 'signature'));
+  }
+  if (action === 'approve_document') {
+    Object.assign(updates, await mayorDecisionUpdates(doc, 'approval'));
   }
   if (action === 'acknowledge_document') {
-    if (await requiresMayorApprovalFor(doc) && !doc.mayorApprovalCleared) throw createHttpError('Record the required Mayor signature first.', 409);
+    if ((await mayorRequirementFor(doc)) !== 'direct' && !doc.mayorApprovalCleared) throw createHttpError('Record the required Mayor decision first.', 409);
     if (!['Received', 'For Filing', 'For Signing', 'Signed'].includes(currentStatus)) {
       return res.status(400).json({ message: 'Only Received, For Filing, For Signing, or Signed documents can be acknowledged' });
     }
@@ -1113,6 +1041,7 @@ router.post('/:id/process-note', allRoles, asyncHandler(async (req, res) => {
 // Deliver to every selected office; first destination retains primary custody.
 router.post('/:id/send', sendRoles, asyncHandler(async (req, res) => {
   const doc = await assertCanAccessDocument(req, req.params.id);
+  assertCurrentCustody(req, doc);
   const toOfficeIds = [...new Set(
     (Array.isArray(req.body.toOfficeIds) ? req.body.toOfficeIds : [req.body.toOfficeId])
       .map((id) => normalizeText(id))
@@ -1122,40 +1051,17 @@ router.post('/:id/send', sendRoles, asyncHandler(async (req, res) => {
   if (!toOfficeIds.length) {
     return res.status(400).json({ message: 'Select at least one destination office' });
   }
-  const docType = doc.documentTypeId
-    ? await DocumentType.findOne({ id: doc.documentTypeId }).lean()
-    : null;
-  const requiresMayorApproval = Boolean(docType?.requiresMayorApproval) || doc.requestedMayorAction === 'signature';
-  const mayorsOfficeId = requiresMayorApproval ? await findMayorsOfficeId() : '';
-  const isMayorApprovalHandoff = requiresMayorApproval
-    && !doc.mayorApprovalCleared
-    && doc.currentOfficeId !== mayorsOfficeId
-    && toOfficeIds.length === 1
-    && toOfficeIds[0] === mayorsOfficeId;
-  if (!canSendDocument({ requiresMayorApproval, mayorApprovalCleared: doc.mayorApprovalCleared }) && !isMayorApprovalHandoff) {
-    return res.status(400).json({ message: 'Mayor approval must be recorded before routing this document onward' });
-  }
   if (doc.intakeStatus !== 'Approved') {
     return res.status(400).json({ message: 'Document must be approved before it can be sent' });
   }
   if (['Archived', 'Returned to Sender'].includes(doc.status) || doc.intakeStatus === 'Rejected') {
     return res.status(400).json({ message: 'This document can no longer be sent' });
   }
-  if (!isApprovalRole(req) && doc.currentOfficeId !== getUserOfficeId(req)) {
-    return res.status(403).json({ message: 'Only the current office can send this document' });
-  }
   if (toOfficeIds.includes(doc.currentOfficeId)) {
     return res.status(400).json({ message: 'Cannot send a document to its current office' });
   }
 
-  const offices = await Office.find({}).lean();
-  const officeMap = new Map((offices || []).map((office) => [office.id, office.name]));
-  const invalid = toOfficeIds.filter((id) => !officeMap.has(id));
-  if (invalid.length) {
-    return res.status(400).json({ message: `Unknown office id(s): ${invalid.join(', ')}` });
-  }
-
-  const { document: savedDoc } = await startDocumentHandoff(req, doc, toOfficeIds);
+  const { document: savedDoc } = await startDocumentHandoff(req, doc, toOfficeIds, 'Internal', null, getUserOfficeId(req));
   res.json(savedDoc);
 }));
 
@@ -1165,8 +1071,10 @@ router.post('/:id/return-to-sender', allowRoles('Admin', 'Receptionist'), asyncH
   if (doc.intakeStatus !== 'Rejected') {
     return res.status(400).json({ message: 'Only rejected documents can be returned to the sender' });
   }
-  if (!isApprovalRole(req) && doc.currentOfficeId !== getUserOfficeId(req)) {
-    return res.status(403).json({ message: 'Only Reception can return this document to the sender' });
+  assertCurrentCustody(req, doc);
+  if (doc.documentDirection !== 'Incoming' || doc.status === 'In Transit'
+    || doc.currentOfficeId !== (doc.originOfficeId || doc.intakeOfficeId)) {
+    throw createHttpError('Confirm the return at the originating office before releasing the document to the external sender.', 409);
   }
 
   const note = normalizeText(req.body.note) || 'Document returned to external sender';
@@ -1187,7 +1095,7 @@ router.post('/:id/return-to-sender', allowRoles('Admin', 'Receptionist'), asyncH
       destinationOfficeId: '',
       sendQueue: [],
     },
-    { validate: snapshotGuard(req, doc, { custody: !isApprovalRole(req) }) },
+    { validate: snapshotGuard(req, doc, { custody: true }) },
   );
 
   await runPostSaveSideEffects('return_log', () =>

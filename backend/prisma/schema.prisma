@@ -68,6 +68,7 @@ model document_types {
   category               String?
   requiresMayorApproval  Boolean? @default(false)
   requiresMayorReception Boolean? @default(false)
+  mayorRequirement       String?
   routingTrack           String?  @default("direct")
   createdAt              String?
   updatedAt              String?
@@ -92,6 +93,9 @@ model documents {
   requestedMayorAction String?
   requiredDestinationOfficeId String?
   destinationReceiptConfirmed Boolean? @default(false)
+  localReceiptRequired      Boolean?
+  localReceiptConfirmed     Boolean?
+  mayorRequirement          String?
   intakeOfficeId             String?
   originOfficeOther          String?
   currentOfficeId            String?

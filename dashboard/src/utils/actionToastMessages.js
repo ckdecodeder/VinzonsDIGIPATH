@@ -3,6 +3,7 @@ export const getProcessActionToastMessage = (action) => {
     document_resubmitted: 'Resubmitted successfully',
     action_note: 'Action added successfully',
     sign_document: 'Signed successfully',
+    approve_document: 'Mayor approval recorded',
     acknowledge_document: 'Acknowledged successfully',
   };
 

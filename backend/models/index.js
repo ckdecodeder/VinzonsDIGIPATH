@@ -54,6 +54,7 @@ const DocumentTypeModel = sequelize
       // Phase 1 — Workflow routing fields
       requiresMayorApproval: { type: DataTypes.BOOLEAN, defaultValue: false },
       requiresMayorReception: { type: DataTypes.BOOLEAN, defaultValue: false },
+      mayorRequirement:      { type: DataTypes.TEXT, validate: { isIn: [['direct', 'approval', 'signature']] } },
       routingTrack:          { type: DataTypes.STRING, defaultValue: 'direct' },
       createdAt:             { type: DataTypes.STRING },
       updatedAt:             { type: DataTypes.STRING },
@@ -105,6 +106,9 @@ const DocumentModel = sequelize
       requestedMayorAction: { type: DataTypes.TEXT },
       requiredDestinationOfficeId: { type: DataTypes.TEXT },
       destinationReceiptConfirmed: { type: DataTypes.BOOLEAN, defaultValue: false },
+      localReceiptRequired:         { type: DataTypes.BOOLEAN },
+      localReceiptConfirmed:        { type: DataTypes.BOOLEAN },
+      mayorRequirement:             { type: DataTypes.TEXT, validate: { isIn: [['direct', 'approval', 'signature']] } },
       routePlan:                    { type: DataTypes.JSONB, defaultValue: [] },
       routeStep:                    { type: DataTypes.INTEGER, defaultValue: 0 },
       mayorApprovalCleared:         { type: DataTypes.BOOLEAN, defaultValue: false },
@@ -137,6 +141,7 @@ const ArchiveModel = sequelize
       userId:              { type: DataTypes.TEXT },
       date:                { type: DataTypes.TEXT },
       statusBeforeArchive: { type: DataTypes.STRING },
+      finalAttachmentId:   { type: DataTypes.TEXT },
       createdAt:           { type: DataTypes.TEXT },
       updatedAt:           { type: DataTypes.TEXT },
     }, { tableName: 'archives', timestamps: false })
@@ -302,7 +307,8 @@ const migrateDocumentTypeRoutingFields = async () => {
   `);
   await sequelize.query(`
     ALTER TABLE document_types
-    ADD COLUMN IF NOT EXISTS "requiresMayorReception" BOOLEAN DEFAULT false;
+    ADD COLUMN IF NOT EXISTS "requiresMayorReception" BOOLEAN DEFAULT false,
+    ADD COLUMN IF NOT EXISTS "mayorRequirement" TEXT;
   `);
 };
 
@@ -323,7 +329,10 @@ const migrateDocumentRoutingFields = async () => {
   `);
   await sequelize.query(`
     ALTER TABLE documents
-    ADD COLUMN IF NOT EXISTS "mayorApprovalCleared" BOOLEAN DEFAULT false;
+    ADD COLUMN IF NOT EXISTS "mayorApprovalCleared" BOOLEAN DEFAULT false,
+    ADD COLUMN IF NOT EXISTS "mayorRequirement" TEXT,
+    ADD COLUMN IF NOT EXISTS "localReceiptRequired" BOOLEAN,
+    ADD COLUMN IF NOT EXISTS "localReceiptConfirmed" BOOLEAN;
   `);
 };
 
@@ -334,6 +343,7 @@ const syncModels = async () => {
   await migrateDocumentSendFields();
   await migrateDocumentTypeRoutingFields();
   await migrateDocumentRoutingFields();
+  await sequelize.query('ALTER TABLE IF EXISTS archives ADD COLUMN IF NOT EXISTS "finalAttachmentId" TEXT;');
   // Use sync() without alter — tables were already created correctly by migrate-pg.js
   // alter:true would try to downgrade TEXT → VARCHAR(255), breaking existing data
   await sequelize.sync();

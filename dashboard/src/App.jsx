@@ -42,7 +42,7 @@ import LoadingSkeleton from './components/LoadingSkeleton';
 import DataSectionStatus from './components/DataSectionStatus';
 import PageShell from './components/PageShell';
 import { sortNewest } from './utils/sorting';
-import { receiveDocumentWithConfirmation } from './utils/receiveDocument';
+import { confirmDocumentReceipt, receiveDocumentWithConfirmation } from './utils/receiveDocument';
 import { readDismissals, dismissalKey, resolveNotificationTarget } from './utils/notificationTarget';
 import { saveWorkflowAction } from './utils/workflowAction';
 import { RealtimeProvider } from './context/RealtimeContext';
@@ -193,13 +193,13 @@ function App() {
     setSystemStatus(status);
   };
 
-  const runMutation = async (operation) => {
+  const runMutation = async (operation, { inlineError = false } = {}) => {
     const userId = currentUser?.id;
     setSaveError('');
     try {
       return await operation();
     } catch (err) {
-      if (activeUserRef.current !== userId) throw err;
+      if (inlineError || activeUserRef.current !== userId) throw err;
       const message = err.message || 'The requested action could not be saved.';
       setSaveError(message);
       notifyUser({
@@ -473,7 +473,7 @@ function App() {
       ...doc,
       originOfficeId: doc.originOfficeId || getUserOfficeId(),
       currentOfficeId: doc.currentOfficeId || doc.originOfficeId || getUserOfficeId(),
-    }));
+    }), { inlineError: true });
     upsertDocument(savedDoc);
     showActionToast('created');
     refreshAfterMutation();
@@ -566,6 +566,19 @@ function App() {
     showActionToast('saved', 'Returned to sender');
     refreshAfterMutation();
     return savedDoc;
+  };
+
+  const handleReceiveLocal = async (doc) => {
+    const userId = currentUser?.id;
+    const office = offices.find(item => item.id === currentUser?.officeId);
+    if (!await confirmDocumentReceipt(doc, office, confirmUser) || activeUserRef.current !== userId) return null;
+    const saved = await runMutation(() => documentService.receiveLocal(doc.id));
+    if (activeUserRef.current === userId) {
+      upsertDocument(saved);
+      showActionToast('saved', 'Received successfully');
+      refreshAfterMutation();
+    }
+    return saved;
   };
 
   const handleUpdateTransmission = async (id, updates) => {
@@ -692,10 +705,9 @@ function App() {
         destinationOfficeId: newDoc.destinationOfficeId || '',
         intakeStatus: 'Approved',
         senderEmail: '',
-        priorityLevel: 'normal',
       },
       attachment,
-    }));
+    }), { inlineError: true });
     if (activeUserRef.current !== userId) return saved;
     if (saved?.document) {
       upsertDocument(saved.document);
@@ -1102,6 +1114,7 @@ function App() {
                 pendingSendAttempts={pendingSendAttempts.current}
                 onReturnToSender={handleReturnToSender}
                 onReceiveTransmission={handleUpdateTransmission}
+                onReceiveLocal={handleReceiveLocal}
                 onSetDocumentStatus={handleSetDocumentStatus}
                 onVerifyDocument={handleVerifyDocument}
                 onProcessDocument={handleProcessDocument}
@@ -1226,6 +1239,7 @@ function App() {
                 pendingSendAttempts={pendingSendAttempts.current}
                 onReturnToSender={handleReturnToSender}
                 onReceiveTransmission={handleUpdateTransmission}
+                onReceiveLocal={handleReceiveLocal}
                 onSetDocumentStatus={handleSetDocumentStatus}
                 onVerifyDocument={handleVerifyDocument}
                 onProcessDocument={handleProcessDocument}
@@ -1315,6 +1329,7 @@ function App() {
                 pendingSendAttempts={pendingSendAttempts.current}
                 onReturnToSender={handleReturnToSender}
                 onReceiveTransmission={handleUpdateTransmission}
+                onReceiveLocal={handleReceiveLocal}
                 onSetDocumentStatus={handleSetDocumentStatus}
                 onVerifyDocument={handleVerifyDocument}
                 onProcessDocument={handleProcessDocument}
@@ -1387,6 +1402,7 @@ function App() {
                 onSendReconciled={handleSendReconciled}
                 pendingSendAttempts={pendingSendAttempts.current}
                 onReceiveTransmission={handleUpdateTransmission}
+                onReceiveLocal={handleReceiveLocal}
                 onReturnToSender={handleReturnToSender}
                 onVerifyDocument={handleVerifyDocument}
                 onProcessDocument={handleProcessDocument}

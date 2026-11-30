@@ -4,6 +4,7 @@ const { DocumentType, Document } = require('../models');
 const { protect, allowRoles } = require('../middleware/auth');
 const { asyncHandler, requireFields, createLogEntry, createHttpError, generateId } = require('../utils/helpers');
 const { directoryMutation } = require('../utils/directoryChanges');
+const { typeMayorRequirement, effectiveMayorRequirement, mayorRequirements } = require('../utils/documentRouting');
 
 const adminOnly = allowRoles('Admin');
 const updateOptions = { new: true, runValidators: true };
@@ -14,7 +15,26 @@ const validateFlags = body => {
       throw createHttpError(`${field} must be true or false.`);
     }
   }
+  if (body.mayorRequirement !== undefined && !mayorRequirements.includes(body.mayorRequirement)) {
+    throw createHttpError('Choose Direct, Approval required or Signature required.');
+  }
 };
+
+function routingFields(body, current = {}) {
+  if (body.mayorRequirement !== undefined) return {
+    mayorRequirement: body.mayorRequirement,
+    requiresMayorApproval: body.mayorRequirement === 'signature',
+    requiresMayorReception: false,
+    routingTrack: body.mayorRequirement === 'direct' ? 'direct' : 'mayor',
+  };
+  // Older callers still send the two flags.
+  if (body.requiresMayorApproval !== undefined || body.requiresMayorReception !== undefined) {
+    const signature = body.requiresMayorApproval ?? current.requiresMayorApproval;
+    const reception = body.requiresMayorReception ?? current.requiresMayorReception;
+    return { mayorRequirement: signature ? 'signature' : reception ? null : 'direct' };
+  }
+  return {};
+}
 
 router.use(protect);
 
@@ -32,6 +52,7 @@ router.post('/', adminOnly, mutation(async req => {
     requiresMayorApproval: req.body.requiresMayorApproval ?? false,
     requiresMayorReception: req.body.requiresMayorReception ?? false,
     routingTrack: req.body.routingTrack || 'direct',
+    ...routingFields(req.body),
   };
   
   const documentType = new DocumentType(payload);
@@ -42,8 +63,20 @@ router.post('/', adminOnly, mutation(async req => {
 
 router.put('/:id', adminOnly, mutation(async req => {
   validateFlags(req.body);
-  const documentType = await DocumentType.findOneAndUpdate({ id: req.params.id }, req.body, updateOptions);
-  if (!documentType) throw createHttpError('Document type not found', 404);
+  const currentType = await DocumentType.findOne({ id: req.params.id }).forUpdate().lean();
+  if (!currentType) throw createHttpError('Document type not found', 404);
+  const updates = { ...req.body, ...routingFields(req.body, currentType) };
+  const previousRequirement = typeMayorRequirement(currentType);
+  if (previousRequirement !== typeMayorRequirement({ ...currentType, ...updates })) {
+    const active = await Document.find({ documentTypeId: currentType.id, mayorRequirement: null,
+      status: { $nin: ['Completed', 'Archived'] } }).forUpdate().lean();
+    for (const doc of active) {
+      const wasForSigning = ['For Signing', 'For Signature'].some(status => [doc.status, doc.preTransitStatus].includes(status));
+      const requirement = effectiveMayorRequirement(previousRequirement, wasForSigning ? 'signature' : doc.requestedMayorAction);
+      await Document.findOneAndUpdate({ id: doc.id }, { mayorRequirement: requirement }, updateOptions);
+    }
+  }
+  const documentType = await DocumentType.findOneAndUpdate({ id: req.params.id }, updates, updateOptions);
   await createLogEntry(req, 'document_type_updated', `Updated document type: ${documentType.category}`, documentType.id);
   return documentType;
 }));

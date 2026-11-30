@@ -36,9 +36,12 @@ const { validDate } = require('../utils/municipalDate');
 
 router.post('/', approvalRoles, asyncHandler(async (req, res) => {
   requireFields(req.body, ['documentId']);
+  if (typeof req.body.finalAttachmentId !== 'string' || !req.body.finalAttachmentId.trim()) {
+    return res.status(400).json({ message: 'Select the final attachment before archiving.' });
+  }
   if (req.body.date !== undefined && !validDate(req.body.date)) return res.status(400).json({ message: 'Use a valid archive date (YYYY-MM-DD).' });
   const result = await archiveDocument({
-    documentId: req.body.documentId, userId: req.user.id, date: req.body.date,
+    documentId: req.body.documentId, userId: req.user.id, date: req.body.date, finalAttachmentId: req.body.finalAttachmentId,
     eventFor: (archive, doc) => createTimelineEvent(req, 'document_archived', 'Archived', `Archived by ${req.user.fname || req.user.username}`, doc.currentOfficeId, archive.id),
   });
   const { archive, document: doc } = result;

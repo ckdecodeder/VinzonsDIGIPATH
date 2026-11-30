@@ -5334,23 +5334,6 @@ body.modal-open .notification-dock {
   max-height: 92vh;
 }
 
-.receptionist-register-modal {
-  max-width: min(1040px, calc(100vw - 2rem));
-  max-height: 92vh;
-}
-
-.receptionist-register-modal .modal-body {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
-  gap: 1rem 1.25rem;
-}
-
-.receptionist-register-modal .modal-body > .form-group,
-.receptionist-register-modal .modal-body > div[style] {
-  grid-column: span 2;
-}
-
 .document-form-modal .modal-body {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -8248,14 +8231,6 @@ body.modal-open .notification-dock {
     display: none;
   }
 
-  .receptionist-register-modal .modal-body {
-    grid-template-columns: 1fr;
-  }
-
-  .receptionist-register-modal .modal-body > .form-group,
-  .receptionist-register-modal .modal-body > div[style] {
-    grid-column: 1;
-  }
 }
 
 /* ==================== RECEPTIONIST DASHBOARD ==================== */
@@ -9760,17 +9735,10 @@ textarea:focus-visible, [role="button"]:focus-visible, [data-form-error]:focus {
 .logo-subtitle, .nav-label { font-size: .75rem; }
 
 @media (min-width: 901px) {
-  .document-form-modal .document-registration-metadata {
-    grid-column: 1 / -1;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
   .archives-page .documents-tracking-code, .archives-date-stack span:first-child,
   .archives-date-stack span:last-child, .office-stat, .report-cover span,
   .receptionist-dashboard .receptionist-overview .activity-tracking,
   .attention-count-pill, .status-mini-total { font-size: .75rem; }
-  .document-entry-modal .document-registration-metadata:has(> :last-child:nth-child(3)) {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
 
   .page-layout .page-header,
   .receptionist-dashboard .page-header {
@@ -9838,14 +9806,42 @@ textarea:focus-visible, [role="button"]:focus-visible, [data-form-error]:focus {
   margin-bottom: 0;
 }
 
-.document-entry-modal .document-registration-metadata,
-.document-entry-modal .document-registration-routing,
+.document-entry-modal .registration-fields,
 .document-entry-modal .form-error-summary {
   grid-column: 1 / -1;
   align-items: start;
 }
 
-.document-registration-routing > :only-child { grid-column: 1 / -1; }
+.registration-fields,
+.registration-field-grid,
+.registration-sender,
+.registration-type-fields {
+  display: grid;
+  gap: 1rem 1.25rem;
+}
+
+.registration-field-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  align-items: start;
+}
+
+.registration-fields .form-group { margin: 0; min-width: 0; }
+
+.registration-sender {
+  margin: 0;
+  padding: .75rem;
+  min-width: 0;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+}
+
+.registration-sender legend {
+  padding-inline: .25rem;
+  color: var(--text-secondary);
+  font-size: .8125rem;
+  font-weight: 600;
+}
 
 @media (max-width: 700px) {
   .document-entry-modal .modal-body,

@@ -3,13 +3,16 @@ import PageShell from '../components/PageShell';
 import ModalOverlay from '../components/ModalOverlay';
 import { focusFormError } from '../utils/formAccessibility';
 import { createSubmissionGate } from '../utils/submissionGate';
-import { Search, Plus, Edit2, Trash2, X, Shield, ArrowRight } from 'lucide-react';
+import { Search, Plus, Edit2, Trash2, X } from 'lucide-react';
 
-const ROUTING_TRACKS = [
-  { value: 'direct', label: 'Direct', description: 'Office A → Office B' },
-  { value: 'mayor', label: 'Mayor-Required', description: 'Office A → Mayor → Office B' },
-  { value: 'sequential', label: 'Sequential', description: 'Multi-office chain' },
-];
+const MAYOR_REQUIREMENTS = {
+  direct: 'Direct',
+  approval: 'Approval required',
+  signature: 'Signature required',
+};
+
+const getRequirement = type => type.mayorRequirement
+  || (type.requiresMayorApproval ? 'signature' : type.requiresMayorReception ? '' : 'direct');
 
 const DocumentTypeList = ({
   documentTypes = [],
@@ -30,9 +33,7 @@ const DocumentTypeList = ({
 
   const [formData, setFormData] = useState({
     category: '',
-    requiresMayorApproval: false,
-    requiresMayorReception: false,
-    routingTrack: 'direct',
+    mayorRequirement: 'direct',
   });
 
   const closeForm = () => {
@@ -49,13 +50,11 @@ const DocumentTypeList = ({
       setEditType(type);
       setFormData({
         category: type.category || '',
-        requiresMayorApproval: Boolean(type.requiresMayorApproval),
-        requiresMayorReception: Boolean(type.requiresMayorReception),
-        routingTrack: type.routingTrack || 'direct',
+        mayorRequirement: getRequirement(type),
       });
     } else {
       setEditType(null);
-      setFormData({ category: '', requiresMayorApproval: false, requiresMayorReception: false, routingTrack: 'direct' });
+      setFormData({ category: '', mayorRequirement: 'direct' });
     }
     setShowForm(true);
   };
@@ -78,8 +77,6 @@ const DocumentTypeList = ({
       }
     });
   };
-
-  const getTrackInfo = (track) => ROUTING_TRACKS.find((t) => t.value === track) || ROUTING_TRACKS[0];
 
   const getDocumentCount = (typeId) => documents.filter((d) => d.documentTypeId === typeId).length;
 
@@ -126,9 +123,7 @@ const DocumentTypeList = ({
             <thead>
               <tr>
                 <th>Category</th>
-                <th>Routing Track</th>
-                <th style={{ textAlign: 'center' }}>Mayor Approval</th>
-                <th style={{ textAlign: 'center' }}>Mayor Reception</th>
+                <th>Mayor requirement</th>
                 <th style={{ textAlign: 'center' }}>Documents</th>
                 <th style={{ textAlign: 'right' }}>Actions</th>
               </tr>
@@ -136,13 +131,13 @@ const DocumentTypeList = ({
             <tbody>
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '2rem' }}>
+                  <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '2rem' }}>
                     No document types found.
                   </td>
                 </tr>
               ) : (
                 filtered.map((type) => {
-                  const track = getTrackInfo(type.routingTrack);
+                  const requirement = getRequirement(type);
                   const docCount = getDocumentCount(type.id);
                   return (
                     <tr key={type.id}>
@@ -150,28 +145,7 @@ const DocumentTypeList = ({
                         <div style={{ fontWeight: 600 }}>{type.category}</div>
                         <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{type.id}</div>
                       </td>
-                      <td>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                          <ArrowRight size={14} color="var(--text-muted)" />
-                          <span>{track.label}</span>
-                        </div>
-                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{track.description}</div>
-                      </td>
-                      <td style={{ textAlign: 'center' }}>
-                        {type.requiresMayorApproval ? (
-                          <span style={{
-                            display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
-                            background: 'color-mix(in srgb, var(--warning) 12%, transparent)',
-                            color: 'var(--warning)', borderRadius: '999px',
-                            padding: '0.2rem 0.6rem', fontSize: '0.75rem', fontWeight: 600,
-                          }}>
-                            <Shield size={12} /> Required
-                          </span>
-                        ) : (
-                          <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>—</span>
-                        )}
-                      </td>
-                      <td style={{ textAlign: 'center' }}>{type.requiresMayorReception ? 'Required' : '—'}</td>
+                      <td>{MAYOR_REQUIREMENTS[requirement] || 'Receipt only (legacy)'}</td>
                       <td style={{ textAlign: 'center', color: 'var(--text-muted)' }}>{documentsReady ? docCount : '—'}</td>
                       <td style={{ textAlign: 'right' }}>
                         <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
@@ -221,63 +195,15 @@ const DocumentTypeList = ({
                   />
                 </div>
 
-                {/* Routing Track */}
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label htmlFor={`${formId}-routing-track`} className="form-label">Routing Track</label>
-                  <select id={`${formId}-routing-track`}
-                    className="form-input"
-                    value={formData.routingTrack}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setFormData((p) => ({
-                        ...p,
-                        routingTrack: val,
-                        requiresMayorApproval: val === 'mayor' ? true : p.requiresMayorApproval,
-                      }));
-                    }}
-                  >
-                    {ROUTING_TRACKS.map((t) => (
-                      <option key={t.value} value={t.value}>{t.label} — {t.description}</option>
-                    ))}
+                <div className="form-group">
+                  <label htmlFor={`${formId}-mayor-requirement`} className="form-label">Mayor requirement <span className="required-mark">*</span></label>
+                  <select id={`${formId}-mayor-requirement`} name="mayorRequirement" className="form-select" required
+                    aria-describedby={`${formId}-mayor-requirement-hint`} value={formData.mayorRequirement}
+                    onChange={event => setFormData(previous => ({ ...previous, mayorRequirement: event.target.value }))}>
+                    <option value="" disabled>Choose a requirement for this type</option>
+                    {Object.entries(MAYOR_REQUIREMENTS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                   </select>
-                </div>
-
-                <div className="form-group" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: '8px', padding: '1rem', marginBottom: 0 }}>
-                  <div style={{ flex: 1, paddingRight: '1rem' }}>
-                    <label htmlFor={`${formId}-mayor-reception`} style={{ fontWeight: 600, fontSize: '0.9rem', marginBottom: '0.25rem', color: 'var(--text-main)' }}>Initial reception at Mayor’s Office</label>
-                    <div id={`${formId}-mayor-reception-hint`} style={{ fontSize: '0.8rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>Route the document to the Mayor’s Office reception before other offices.</div>
-                  </div>
-                  <input id={`${formId}-mayor-reception`} aria-describedby={`${formId}-mayor-reception-hint`} type="checkbox" checked={formData.requiresMayorReception} onChange={(e) => setFormData((p) => ({ ...p, requiresMayorReception: e.target.checked }))} />
-                </div>
-
-                {/* Mayor Approval Toggle */}
-                <div className="form-group" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: '8px', padding: '1rem', marginBottom: 0 }}>
-                  <div style={{ flex: 1, paddingRight: '1rem' }}>
-                    <label htmlFor={`${formId}-mayor-approval`} style={{ fontWeight: 600, fontSize: '0.9rem', marginBottom: '0.25rem', color: 'var(--text-main)' }}>Requires Mayor Approval</label>
-                    <div id={`${formId}-mayor-approval-hint`} style={{ fontSize: '0.8rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
-                      Document will be automatically routed to Mayor's Office before going to its destination
-                    </div>
-                  </div>
-                  <label className="toggle-switch" style={{ position: 'relative', display: 'inline-block', width: '44px', height: '24px', flexShrink: 0, margin: 0 }}>
-                    <input id={`${formId}-mayor-approval`} aria-describedby={`${formId}-mayor-approval-hint`}
-                      type="checkbox"
-                      style={{ position: 'absolute', opacity: 0, width: '100%', height: '100%', margin: 0 }}
-                      checked={formData.requiresMayorApproval}
-                      onChange={(e) => setFormData((p) => ({ ...p, requiresMayorApproval: e.target.checked }))}
-                    />
-                    <span style={{
-                      position: 'absolute', cursor: 'pointer', top: 0, left: 0, right: 0, bottom: 0,
-                      background: formData.requiresMayorApproval ? 'var(--primary)' : 'var(--border)',
-                      borderRadius: '24px', transition: 'background 0.2s',
-                    }}>
-                      <span style={{
-                        position: 'absolute', content: '""', height: '18px', width: '18px',
-                        left: formData.requiresMayorApproval ? '23px' : '3px', bottom: '3px',
-                        background: 'white', borderRadius: '50%', transition: 'left 0.2s',
-                        boxShadow: '0 2px 4px rgba(0,0,0,0.1)'
-                      }} />
-                    </span>
-                  </label>
+                  <p id={`${formId}-mayor-requirement-hint`} className="field-hint">Applies to new registrations of this type.</p>
                 </div>
               </div>
 

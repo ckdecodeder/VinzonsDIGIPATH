@@ -992,7 +992,6 @@ router.post('/device-events', adminOnly, asyncHandler(async (req, res) => {
   await event.save();
 
   if (event.eventType === 'rfid_detected' && event.documentId) {
-    const detectedDoc = await Document.findOne({ id: event.documentId }).lean();
     await appendDocumentTimeline(
       event.documentId,
       createTimelineEvent(
@@ -1006,7 +1005,6 @@ router.post('/device-events', adminOnly, asyncHandler(async (req, res) => {
       {
         ...(event.rfidTag ? { rfidTag: event.rfidTag } : {}),
         ...(event.officeId ? { lastDetectedOfficeId: event.officeId, lastDetectedAt: event.timestamp } : {}),
-        ...(event.officeId && detectedDoc?.status !== 'Archived' ? { currentOfficeId: event.officeId } : {}),
       },
     );
   }

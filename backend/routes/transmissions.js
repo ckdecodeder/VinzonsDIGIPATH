@@ -4,6 +4,7 @@ const { Transmission, Document, DocumentType, Office, Notification } = require('
 const { protect, allowRoles } = require('../middleware/auth');
 const {
   asyncHandler,
+  createHttpError,
   requireFields,
   createLogEntry,
   createNotification,
@@ -12,7 +13,8 @@ const {
   getUserOfficeId,
   isApprovalRole,
 } = require('../utils/helpers');
-const { canSendDocument } = require('../utils/documentRouting');
+const { resolveMayorRequirement } = require('../utils/documentRouting');
+const { assertCurrentCustody } = require('../utils/workflowGuard');
 const { sendHandoffs, receiveHandoff, cancelHandoff } = require('../utils/documentHandoffs');
 const { broadcastDataInvalidate } = require('../utils/realtime');
 const {
@@ -50,22 +52,6 @@ const findMayorsOfficeId = async () => {
   return mayorOffice?.id || 'OFF-001';
 };
 
-const transmittableStatuses = ['Received', 'For Signing', 'For Filing', 'Signed', 'Acknowledged'];
-const finalWorkflowStatuses = ['Signed', 'Acknowledged'];
-
-const storedWorkflowStatuses = ['Received', 'In Transit', 'Processing', 'For Signature', 'For Signing', 'For Filing', 'Signed', 'Acknowledged', 'Archived'];
-const normalizeWorkflowStatus = (value, fallback = 'Received') => {
-  const { normalizeText } = require('../utils/helpers');
-  const status = normalizeText(value);
-  if (!status) return fallback;
-  if (status === 'For Signature') return 'For Signing';
-  if (status === 'Acknoweledged') return 'Acknowledged';
-  return storedWorkflowStatuses.includes(status) ? status : fallback;
-};
-const normalizeWorkflowStatusValue = (status, fallback = 'Received') => {
-  return normalizeWorkflowStatus(status, fallback);
-};
-
 router.use(protect);
 
 router.get('/', allRoles, asyncHandler(async (req, res) => {
@@ -94,46 +80,15 @@ router.post('/', allRoles, asyncHandler(async (req, res) => {
   }
 
   const doc = await assertCanAccessDocument(req, req.body.documentId);
-  const docType = doc.documentTypeId
-    ? await DocumentType.findOne({ id: doc.documentTypeId }).lean()
-    : null;
-  const requiresMayorApproval = Boolean(docType?.requiresMayorApproval) || doc.requestedMayorAction === 'signature';
-  const mayorsOfficeId = requiresMayorApproval ? await findMayorsOfficeId() : '';
-  const isMayorApprovalHandoff = requiresMayorApproval
-    && !doc.mayorApprovalCleared
-    && req.body.fromOfficeId !== mayorsOfficeId
-    && toOfficeIds.length === 1
-    && toOfficeIds[0] === mayorsOfficeId;
-  if (!canSendDocument({ requiresMayorApproval, mayorApprovalCleared: doc.mayorApprovalCleared }) && !isMayorApprovalHandoff) {
-    return res.status(400).json({ message: 'Mayor approval must be recorded before routing this document onward' });
-  }
-  const currentStatus = normalizeWorkflowStatusValue(doc.status, doc.status);
-  if (!transmittableStatuses.includes(currentStatus)) {
-    return res.status(400).json({ message: `Only approved Received, For Signing, For Filing, Signed, or Acknowledged documents can be transmitted. Current status: ${doc.status}` });
-  }
-  if (doc.intakeStatus === 'Pending Review') {
-    return res.status(400).json({ message: 'Document must be approved before routing' });
-  }
-  if (doc.intakeStatus === 'Rejected') {
-    return res.status(400).json({ message: 'Rejected documents cannot be routed' });
-  }
+  assertCurrentCustody(req, doc);
   if (req.body.fromOfficeId !== doc.currentOfficeId) {
     return res.status(400).json({ message: 'Route source must match the document current office' });
   }
-  const pendingTransmission = await Transmission.findOne({ documentId: doc.id, receivedBy: null }).lean();
-  if (pendingTransmission) {
-    return res.status(409).json({ message: 'This document already has a pending transmission that must be received first' });
+  if (req.body.transmissionType === 'Return') {
+    return res.status(400).json({ message: 'A return must be created by the rejection action.' });
   }
-  if (!isApprovalRole(req)) {
-    if (req.user.role !== 'Office' && finalWorkflowStatuses.includes(currentStatus)) {
-      return res.status(403).json({ message: 'The holding office, Admin or Mayor must forward this document' });
-    }
-    const userOfficeId = getUserOfficeId(req);
-    if (req.body.fromOfficeId !== userOfficeId || doc.currentOfficeId !== userOfficeId) {
-      return res.status(403).json({ message: 'You can only route approved documents from your assigned office' });
-    }
-  }
-
+  const requiresMayorApproval = (await resolveMayorRequirement(doc, id => DocumentType.findOne({ id }).lean())) !== 'direct';
+  const mayorsOfficeId = await findMayorsOfficeId();
   const offices = await Office.find({}).lean();
   const knownOfficeIds = new Set((offices || []).map((office) => office.id));
   const invalidOfficeIds = toOfficeIds.filter((id) => !knownOfficeIds.has(id));
@@ -146,6 +101,7 @@ router.post('/', allRoles, asyncHandler(async (req, res) => {
   const result = await sendHandoffs({
     documentId: doc.id,
     fromOfficeId: req.body.fromOfficeId,
+    officeId: getUserOfficeId(req),
     toOfficeIds,
     sentBy: req.user.id,
     sentAt: new Date().toISOString(),
@@ -189,7 +145,8 @@ router.put('/:id', allRoles, asyncHandler(async (req, res) => {
       receivedBy: req.user.id,
       confirmed: req.body.confirmReceipt,
       acknowledgementRemarks: req.body.acknowledgementRemarks,
-      eventFor: (item) => createTimelineEvent(req, 'transmission_received', 'Received at office',
+      eventFor: (item) => createTimelineEvent(req, item.transmissionType === 'Return' ? 'return_received' : 'transmission_received',
+        item.transmissionType === 'Return' ? 'Return received' : 'Received at office',
         `Received at ${toOffice}`, item.toOfficeId, item.id),
     });
     trans = result.transmission;
@@ -206,6 +163,10 @@ router.put('/:id', allRoles, asyncHandler(async (req, res) => {
     }));
   } else {
     if (!isApprovalRole(req)) return res.status(403).json({ message: 'Only approval users can edit transmission records directly' });
+    if (req.body.transmissionType !== undefined
+      && (existingTrans.transmissionType === 'Return' || req.body.transmissionType === 'Return')) {
+      throw createHttpError('Return delivery type is recorded by the document workflow.', 409);
+    }
     // Receipt and route identity can only change through the workflow operations.
     const updates = { updatedAt: new Date().toISOString() };
     for (const field of ['transmissionDate', 'transmissionType', 'acknowledgementRemarks']) {

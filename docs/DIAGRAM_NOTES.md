@@ -2,9 +2,11 @@
 
 ## Figure 5 — document sending and receiving
 
-Reception records the final receiving office at registration. A document requiring Mayor action visits the Mayor first. A signature requirement stays in force until signed, including when the selected destination is the Mayor. When an internal document is addressed to the Mayor for information only, the Mayor is the receiving office on the direct branch. After confirming receipt, the holder can complete processing if no further routing or signature is required. A document type requiring Mayor reception alone adds a receipt stop, not a signature requirement.
+Staff select the destination office at registration. The document keeps its requirement for Direct, Approval required, or Signature required for the current and corrected cycle. An information-only document addressed to the Mayor follows the direct branch and is received there. A shared-office case uses an explicit receipt at that office. For new work involving an intermediate Mayor stop, classify legacy receipt-only document types before registration.
 
-On the revision branch, retain the tracking number. Staff record what changed when resubmitting; the rejection reason and correction note belong in the staff timeline.
+For rejection, the originating office confirms the return before custody changes. Reception records release to an external sender separately. Staff record the correction and resubmit under the same tracking number. The rejection reason and correction note stay in the staff timeline.
+
+The office holding the document can forward it for further processing. When processing is complete, the archiver selects the final attached copy. The archive records which version was filed.
 
 ## ERD Changes
 

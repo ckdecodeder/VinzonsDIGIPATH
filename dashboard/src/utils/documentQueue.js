@@ -1,7 +1,7 @@
 import { manilaDate } from './philippinesDateTime.js';
 export { manilaDate } from './philippinesDateTime.js';
 import { getWorkflowStatus } from './documentWorkflow.js';
-import { canArchiveDocument, canTakeDocumentAction, destinationReceiptPending } from './documentActionRules.js';
+import { canArchiveDocument, canTakeDocumentAction, destinationReceiptPending, getMayorRequirement, localReceiptPending, mayorDecisionPending } from './documentActionRules.js';
 
 export const queueFilters = ['Needs your action', 'Newly received', 'Pending review', 'Urgent active', 'Pending receipt', 'Ready to archive'];
 
@@ -9,15 +9,23 @@ export function getDocumentNextAction(doc, user, transmissions = [], documentTyp
   const status = getWorkflowStatus(doc);
   if (!user?.officeId || !['Admin', 'Mayor', 'Receptionist', 'Office'].includes(user.role) || status === 'Archived') return '';
   if (transmissions.some(t => t.documentId === doc.id && t.toOfficeId === user.officeId && !t.receivedBy)) return 'Receive document';
+  if (status === 'In Transit' || (doc.sendHistory || []).some(event => event.active)) return '';
+  if (localReceiptPending(doc)) return doc.currentOfficeId === user.officeId ? 'Receive document' : '';
   if (canArchiveDocument(doc, user)) return 'Archive final copy';
+  if (doc.currentOfficeId !== user.officeId) return '';
   if (['Rejected', 'Returned to Sender'].includes(doc.intakeStatus)) {
-    return user.role === 'Admin' || (doc.currentOfficeId === user.officeId && ['Receptionist', 'Office'].includes(user.role)) ? 'Correct and resubmit' : '';
+    if (doc.currentOfficeId !== (doc.originOfficeId || doc.intakeOfficeId || doc.currentOfficeId)) return '';
+    if (doc.intakeStatus === 'Rejected' && doc.documentDirection === 'Incoming') {
+      return ['Admin', 'Receptionist'].includes(user.role) ? 'Return to sender' : '';
+    }
+    return ['Admin', 'Receptionist', 'Office'].includes(user.role) ? 'Correct and resubmit' : '';
   }
-  if (['Completed', 'In Transit'].includes(status)) return '';
+  if (status === 'Completed') return '';
   if (doc.intakeStatus === 'Pending Review') {
     return doc.currentOfficeId === user.officeId && ['Admin', 'Mayor'].includes(user.role) && ['Received', 'For Signing', 'For Filing'].includes(status) ? 'Review intake' : '';
   }
   if (canTakeDocumentAction(doc, user)) {
+    if (mayorDecisionPending(doc, documentTypes)) return getMayorRequirement(doc, documentTypes) === 'approval' ? 'Approve document' : 'Mark as signed';
     if (['Received', 'For Signing'].includes(status)) return 'Sign or acknowledge';
     if (['For Filing', 'Signed'].includes(status)) return 'Acknowledge document';
     return 'Record an action';
@@ -25,10 +33,9 @@ export function getDocumentNextAction(doc, user, transmissions = [], documentTyp
   if ((doc.intakeStatus || 'Approved') !== 'Approved' || !['Received', 'For Signing', 'For Filing', 'Signed', 'Acknowledged'].includes(status)
     || transmissions.some(t => t.documentId === doc.id && !t.receivedBy) || (doc.sendHistory || []).some(event => event.active)) return '';
   if (['Admin', 'Mayor'].includes(user.role)) return 'Send document';
-  if (doc.currentOfficeId !== user.officeId) return '';
+  if (mayorDecisionPending(doc, documentTypes)) return '';
   if (user.role === 'Office' && !['Signed', 'Acknowledged'].includes(status)) return 'Send document';
-  const requiresApproval = doc.requestedMayorAction === 'signature' || documentTypes.find(type => type.id === doc.documentTypeId)?.requiresMayorApproval;
-  return !destinationReceiptPending(doc) && !(doc.sendQueue || []).some(Boolean) && (!requiresApproval || doc.mayorApprovalCleared) ? 'Complete processing' : '';
+  return !destinationReceiptPending(doc) && !(doc.sendQueue || []).some(Boolean) ? 'Complete processing' : '';
 }
 
 export function matchesQueue(doc, filter, user, transmissions = [], documentTypes = []) {

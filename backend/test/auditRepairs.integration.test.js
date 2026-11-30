@@ -44,7 +44,7 @@ before(async () => {
     '../utils/helpers': { ...helpers, createLogEntry: async () => {}, createNotification: async () => { if (failNotifications) throw Error('Synthetic notification failure'); }, notifyApprovalUsers: async () => { if (failNotifications) throw Error('Synthetic notification failure'); },
       appendDocumentTimeline: (id, event, updates, opts = {}) => models.Document.findOneAndUpdate({ id }, { $set: updates, $push: { timeline: event } }, { new: true, ...opts }) },
     '../utils/documentHandoffs': { sendHandoffs: handoffs.send, receiveHandoff: handoffs.receive, cancelHandoff: handoffs.cancel },
-    '../utils/archiveWorkflow': { archiveDocument: archive.create, restoreArchive: archive.remove },
+    '../utils/archiveWorkflow': { ...require('../utils/archiveWorkflow'), archiveDocument: archive.create, restoreArchive: archive.remove },
     '../utils/realtime': { broadcastDataInvalidate: () => { invalidations++; }, broadcastDeviceUpdated: () => {}, broadcastCommandUpdated: () => {}, pushCommandToDevice: () => false },
     '../services/devicePresence': { getDeviceSnapshot: async () => ({ connected: true }), hardwarePresenceEvents: [] },
     '../utils/bridge': { ...require('../utils/bridge'), requireDeviceApiKey: (req, res, next) => next() },
@@ -54,7 +54,7 @@ before(async () => {
   const express = require('express');
   const app = express(); app.use(express.json());
   app.use((req, res, next) => { if (req.headers['x-test-role']) req.user = { id: req.headers['x-test-user'] || 'TEST-USER', role: req.headers['x-test-role'], officeId: req.headers['x-test-office'] || 'SOURCE' }; next(); });
-  for (const name of ['documents', 'transmissions', 'archives', 'logs', 'users']) app.use('/' + name, await loadModule(path.resolve(__dirname, '../routes', name + '.js'), overrides));
+  for (const name of ['documents', 'transmissions', 'archives', 'logs', 'users', 'documentTypes']) app.use('/' + (name === 'documentTypes' ? 'document-types' : name), await loadModule(path.resolve(__dirname, '../routes', name + '.js'), overrides));
   app.use('/', await loadModule(path.resolve(__dirname, '../routes/devices.js'), overrides));
   app.use('/uploads', require('../routes/files').createFileRouter({ Document: models.Document, DocumentModel: raw.DocumentModel, root: path.join(tempRoot, 'scans'), authenticate: overrides['../middleware/auth'].protect }));
   app.use((error, req, res, next) => { if (!res.headersSent) res.status(error.status || (error.name === 'SequelizeUniqueConstraintError' ? 409 : 500)).json({ message: error.message }); });
@@ -289,7 +289,7 @@ integration('Audit repair: failed attachment saves retain the old file and its r
 integration('Audit repair: archive creation is atomic and simultaneous attempts produce one archive', async () => {
   await fixture('UNRELATED-ARCHIVE-CONTROL');
   await fixture('ARCHIVE', { status: 'Completed', completedAt: new Date().toISOString(), scannedImageUrl: png });
-  const results = await Promise.all([request('/archives', 'POST', { documentId: 'ARCHIVE' }), request('/archives', 'POST', { documentId: 'ARCHIVE' })]);
+  const results = await Promise.all([request('/archives', 'POST', { documentId: 'ARCHIVE', finalAttachmentId: 'ARCHIVE-scan' }), request('/archives', 'POST', { documentId: 'ARCHIVE', finalAttachmentId: 'ARCHIVE-scan' })]);
   assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
   assert.equal(await raw.ArchiveModel.count({ where: { documentId: 'ARCHIVE' } }), 1);
   const arc = await raw.ArchiveModel.findOne({ where: { documentId: 'ARCHIVE' } });
@@ -302,7 +302,7 @@ integration('Audit repair: signing requires current custody in both action and g
   await fixture('SIGN', { currentOfficeId: 'OTHER', status: 'For Signing' });
   assert.equal((await request('/documents/SIGN/process-note', 'POST', { action: 'sign_document' }, 'Mayor', 'MAYOR')).status, 403);
   assert.equal((await request('/documents/SIGN', 'PUT', { status: 'Signed' }, 'Mayor', 'MAYOR')).status, 403);
-  assert.equal((await request('/documents/SIGN/process-note', 'POST', { action: 'sign_document' }, 'Admin', 'OTHER')).status, 200);
+  assert.equal((await request('/documents/SIGN/process-note', 'POST', { action: 'sign_document' }, 'Admin', 'OTHER')).status, 409);
 });
 integration('Audit repair: scanner admission serializes concurrent requests and allows camera-light exception', async () => {
   const results = await Promise.all([request('/commands', 'POST', { deviceId: 'TEST-DEVICE', command: 'SCAN' }), request('/commands', 'POST', { deviceId: 'TEST-DEVICE', command: 'SORT' })]);
@@ -319,11 +319,11 @@ integration('Audit repair: failed archive or restore saves roll back both linked
   await fixture('ARC-FAIL', { status: 'Completed', completedAt: new Date().toISOString(), scannedImageUrl: png });
   failSaveTarget = 'ARC-FAIL'; failSave = true;
   try {
-    assert.equal((await request('/archives', 'POST', { documentId: 'ARC-FAIL' })).status, 500);
+    assert.equal((await request('/archives', 'POST', { documentId: 'ARC-FAIL', finalAttachmentId: 'ARC-FAIL-scan' })).status, 500);
     assert.equal(await raw.ArchiveModel.count({ where: { documentId: 'ARC-FAIL' } }), 0);
     assert.equal((await raw.DocumentModel.findByPk('ARC-FAIL')).status, 'Completed');
     failSave = false;
-    const created = await request('/archives', 'POST', { documentId: 'ARC-FAIL' });
+    const created = await request('/archives', 'POST', { documentId: 'ARC-FAIL', finalAttachmentId: 'ARC-FAIL-scan' });
     assert.equal(created.status, 200, created.text);
     failSave = true;
     assert.equal((await request('/archives/' + created.body.id, 'DELETE')).status, 500);
@@ -344,7 +344,7 @@ integration('Audit repair: concurrent metadata edits reject stale state under th
 });
 integration('Audit repair: routing and archiving cannot leave an archived document with a pending delivery', async () => {
   await fixture('FLOW-RACE', { status: 'Completed', completedAt: new Date().toISOString(), scannedImageUrl: png });
-  const result = await Promise.all([request('/archives', 'POST', { documentId: 'FLOW-RACE' }), request('/documents/FLOW-RACE/send', 'POST', { toOfficeIds: ['OTHER'] })]);
+  const result = await Promise.all([request('/archives', 'POST', { documentId: 'FLOW-RACE', finalAttachmentId: 'FLOW-RACE-scan' }), request('/documents/FLOW-RACE/send', 'POST', { toOfficeIds: ['OTHER'] })]);
   assert.equal(result.filter(r => r.status === 200).length, 1, JSON.stringify(result));
   assert(result.some(r => [400, 409].includes(r.status)));
   const doc = await raw.DocumentModel.findByPk('FLOW-RACE');
@@ -377,7 +377,7 @@ integration('Audit repair: late hardware acknowledgements cannot reactivate term
 });
 integration('Audit repair: deletion and archiving preserve cross-record integrity under concurrency', async () => {
   await fixture('DELETE-RACE', { status: 'Completed', completedAt: new Date().toISOString(), scannedImageUrl: png });
-  const results = await Promise.all([request('/documents/DELETE-RACE', 'DELETE'), request('/archives', 'POST', { documentId: 'DELETE-RACE' })]);
+  const results = await Promise.all([request('/documents/DELETE-RACE', 'DELETE'), request('/archives', 'POST', { documentId: 'DELETE-RACE', finalAttachmentId: 'DELETE-RACE-scan' })]);
   assert.equal(results[0].status, 200, JSON.stringify(results));
   assert([200, 404, 409].includes(results[1].status));
   assert.equal(await raw.DocumentModel.count({ where: { id: 'DELETE-RACE' } }), 0);
@@ -412,7 +412,8 @@ integration('Figure 5: manual Reception registration validates the final office 
     subject, senderName: 'Fictional sender', documentTypeId, destinationOfficeId,
     scannedFiles: [{ name: 'fixture.png', dataUrl: png }],
   }, 'Receptionist');
-  for (const officeId of [undefined, '', 'SOURCE', 'REMOVED']) assert.equal((await register(officeId)).status, 400);
+  for (const officeId of [undefined, '', 'REMOVED']) assert.equal((await register(officeId)).status, 400);
+  assert.equal((await register('OTHER', '')).status, 400);
   assert.equal((await register('OTHER', 'REMOVED-TYPE')).status, 400);
   assert.equal(await raw.DocumentModel.count({ where: { subject } }), 0);
   await raw.DocumentTypeModel.create({ id: 'MANUAL-SIGN', category: 'Manual signature fixture', requiresMayorApproval: true });
@@ -444,6 +445,15 @@ integration('Figure 5: revision is private, atomic, replay-safe and retains the 
   await receive('Mayor', 'MAYOR');
   const rejected = await act('/verify', { intakeStatus: 'Rejected', rejectionReason: 'Private rejection fixture' }, 'Mayor', 'MAYOR');
   assert.equal(rejected.status, 200, rejected.text);
+  assert.equal(rejected.body.currentOfficeId, 'MAYOR');
+  assert.equal(rejected.body.status, 'In Transit');
+  assert.notEqual((await act('/return-to-sender', {}, 'Receptionist', 'SOURCE')).status, 200);
+  assert.notEqual((await act('/resubmit', { correctionNote: 'Too early' }, 'Admin', 'MAYOR')).status, 200);
+  const returnDelivery = await raw.TransmissionModel.findOne({ where: { documentId: original.id, toOfficeId: 'SOURCE', transmissionType: 'Return' } });
+  assert.ok(returnDelivery);
+  assert.notEqual((await request('/transmissions/' + returnDelivery.id, 'PUT', { confirmReceipt: true }, 'Office', 'OTHER')).status, 200);
+  await receive('Receptionist', 'SOURCE');
+  assert.equal((await request('/transmissions/' + returnDelivery.id, 'DELETE', null, 'Admin', 'SOURCE')).status, 409);
   assert.equal((await act('/return-to-sender', {}, 'Receptionist', 'SOURCE')).status, 200);
   const payload = { correctionNote: '  Private correction fixture  ', operationId: randomUUID() };
   const resubmit = body => act('/resubmit', body, 'Receptionist', 'SOURCE');
@@ -485,7 +495,7 @@ integration('Figure 5: revision is private, atomic, replay-safe and retains the 
   assert.equal((await act('/process-note', { action: 'complete_document' }, 'Office', 'OTHER')).status, 409);
   await receive('Office', 'SOURCE');
   assert.equal((await act('/process-note', { action: 'complete_document' }, 'Office', 'SOURCE')).status, 200);
-  assert.equal((await request('/archives', 'POST', { documentId: original.id })).status, 200);
+  assert.equal((await request('/archives', 'POST', { documentId: original.id, finalAttachmentId: original.scannedFiles[0].id })).status, 200);
 });
 
 integration('Figure 5: an information request cannot waive a document type signature', async () => {
@@ -497,6 +507,82 @@ integration('Figure 5: an information request cannot waive a document type signa
   const delivery = await raw.TransmissionModel.findOne({ where: { documentId: saved.body.id } });
   assert.equal((await request('/transmissions/' + delivery.id, 'PUT', { confirmReceipt: true }, 'Mayor', 'MAYOR')).status, 200);
   assert.equal((await request('/documents/' + saved.body.id + '/process-note', 'POST', { action: 'complete_document' }, 'Mayor', 'MAYOR')).status, 409);
+});
+
+integration('Figure 5: Admin local intake requires receipt and a separate receiving office is handed off', async () => {
+  const register = destinationOfficeId => request('/documents', 'POST', {
+    subject: 'Admin intake', senderName: 'Fixture', documentTypeId: 'TYPE', destinationOfficeId,
+    scannedFiles: [{ name: 'fixture.png', dataUrl: png }],
+  });
+  assert.equal((await register(undefined)).status, 400);
+  const delivered = await register('OTHER');
+  assert.equal(delivered.status, 201, delivered.text);
+  assert.equal(await raw.TransmissionModel.count({ where: { documentId: delivered.body.id, toOfficeId: 'OTHER' } }), 1);
+  const local = await register('SOURCE');
+  assert.equal(local.status, 201, local.text);
+  assert.equal(local.body.localReceiptRequired, true);
+  const resource = '/documents/' + local.body.id;
+  assert.equal((await request(resource + '/process-note', 'POST', { action: 'complete_document' })).status, 409);
+  assert.equal((await request(resource + '/receive-local', 'POST', { confirmReceipt: true }, 'Mayor', 'MAYOR')).status, 403);
+  const receipts = await Promise.all([1, 2].map(() => request(resource + '/receive-local', 'POST', { confirmReceipt: true })));
+  assert.deepEqual(receipts.map(result => result.status), [200, 200]);
+  const row = await raw.DocumentModel.findByPk(local.body.id);
+  assert.equal(row.timeline.filter(event => event.action === 'document_received_local').length, 1);
+  assert.equal(await raw.TransmissionModel.count({ where: { documentId: row.id } }), 0);
+  assert.equal((await request(resource + '/process-note', 'POST', { action: 'complete_document' })).status, 200);
+});
+
+integration('Figure 5: changing a type leaves active requirements intact and approval is distinct from signature', async () => {
+  const register = id => request('/documents', 'POST', { subject: 'Decision intake', senderName: 'Fixture', documentTypeId: id,
+    destinationOfficeId: 'OTHER', scannedFiles: [{ name: 'fixture.png', dataUrl: png }] }, 'Receptionist');
+  for (const requirement of ['approval', 'signature']) {
+    const id = 'MODE-' + requirement;
+    assert.equal((await request('/document-types', 'POST', { id, category: id, mayorRequirement: requirement })).status, 200);
+    const saved = await register(id);
+    assert.equal(saved.status, 201, saved.text);
+    assert.equal(saved.body.mayorRequirement, requirement);
+    assert.equal((await request('/document-types/' + id, 'PUT', { mayorRequirement: 'direct' })).status, 200);
+    const delivery = await raw.TransmissionModel.findOne({ where: { documentId: saved.body.id } });
+    assert.equal((await request('/transmissions/' + delivery.id, 'PUT', { confirmReceipt: true }, 'Mayor', 'MAYOR')).status, 200);
+    const resource = '/documents/' + saved.body.id;
+    const decision = action => request(resource + '/process-note', 'POST', { action }, 'Mayor', 'MAYOR');
+    assert.equal((await request(resource + '/send', 'POST', { toOfficeIds: ['OTHER'] }, 'Mayor', 'MAYOR')).status, 400);
+    assert.equal((await request('/transmissions', 'POST', { documentId: saved.body.id, fromOfficeId: 'MAYOR', toOfficeId: 'OTHER' }, 'Mayor', 'MAYOR')).status, 400);
+    assert.equal((await decision(requirement === 'signature' ? 'approve_document' : 'sign_document')).status, 409);
+    assert.equal((await decision(requirement === 'signature' ? 'sign_document' : 'approve_document')).status, 200);
+    assert.equal((await request('/transmissions', 'POST', { documentId: saved.body.id, fromOfficeId: 'MAYOR', toOfficeId: 'OTHER' }, 'Admin', 'SOURCE')).status, 403);
+    assert.equal((await request(resource + '/send', 'POST', { toOfficeIds: ['SOURCE'] }, 'Mayor', 'MAYOR')).status, 409);
+    assert.equal((await request(resource + '/send', 'POST', { toOfficeIds: ['OTHER'] }, 'Mayor', 'MAYOR')).status, 200);
+    const future = await register(id);
+    assert.equal(future.body.mayorRequirement, 'direct');
+  }
+});
+
+integration('Figure 5: archive records the selected file and protects it after restore', async () => {
+  const files = [{ id: 'ORIGINAL', name: 'original.png', dataUrl: png }, { id: 'FINAL', name: 'final.png', dataUrl: png }];
+  await fixture('PINNED-COPY', { status: 'Completed', completedAt: new Date().toISOString(), scannedFiles: files });
+  const archive = finalAttachmentId => request('/archives', 'POST', { documentId: 'PINNED-COPY', finalAttachmentId });
+  assert.equal((await archive()).status, 400);
+  assert.equal((await archive('WRONG')).status, 409);
+  const saved = await archive('FINAL');
+  assert.equal(saved.status, 200, saved.text);
+  assert.equal(saved.body.finalAttachmentId, 'FINAL');
+  assert.equal((await request('/archives/' + saved.body.id, 'DELETE')).status, 200);
+  assert.equal((await request('/documents/PINNED-COPY', 'PUT', { scannedFiles: [files[0]] })).status, 409);
+  assert.equal((await archive('FINAL')).status, 200);
+});
+
+integration('Figure 5: software scan registration returns the actual Mayor handoff and final destination', async () => {
+  await raw.DocumentTypeModel.create({ id: 'SCAN-APPROVAL', category: 'Approval fixture for uploaded image', mayorRequirement: 'approval' });
+  const saved = await request('/documents/scanner', 'POST', { document: { subject: 'Uploaded image fixture',
+    senderName: 'Fixture', documentTypeId: 'SCAN-APPROVAL', destinationOfficeId: 'OTHER',
+    scannedFiles: [{ name: 'fixture.png', dataUrl: png }] } }, 'Receptionist');
+  assert.equal(saved.status, 201, saved.text);
+  assert.equal(saved.body.document.mayorRequirement, 'approval');
+  assert.equal(saved.body.document.status, 'In Transit');
+  assert.equal(saved.body.document.destinationOfficeId, 'MAYOR');
+  assert.equal(saved.body.document.requiredDestinationOfficeId, 'OTHER');
+  assert.equal(saved.body.transmission.toOfficeId, 'MAYOR');
 });
 
 integration('Audit follow-up: registration visits Mayor before the requested final office', async () => {
@@ -522,31 +608,38 @@ integration('Audit follow-up: registration visits Mayor before the requested fin
   }
 });
 
-integration('Audit follow-up: physical scan registration retains the original intake office after receipt', async () => {
-  const capture = await request('/devices/scans', 'POST', { deviceId: 'SYNTHETIC-SCANNER', officeId: 'SOURCE', documentTypeId: 'TYPE', attachment: { name: 'capture.png', type: 'image/png', dataUrl: png } });
-  assert.equal(capture.status, 201, capture.text);
-  const doc = capture.body.document;
-  assert.equal(doc.intakeOfficeId, 'SOURCE');
-  const registration = await request(`/documents/${doc.id}`, 'PUT', { subject: 'Synthetic registered scan', intakeStatus: 'Approved', intakeOfficeId: 'OTHER' }, 'Receptionist');
-  assert.equal(registration.status, 200, registration.text);
-  assert.equal(registration.body.intakeOfficeId, 'SOURCE');
-  assert.equal((await request(`/documents/${doc.id}/send`, 'POST', { toOfficeIds: ['OTHER'] }, 'Office')).status, 200);
-  const delivery = await raw.TransmissionModel.findOne({ where: { documentId: doc.id } });
-  assert.equal((await request(`/transmissions/${delivery.id}`, 'PUT', { confirmReceipt: true }, 'Office', 'OTHER')).status, 200);
-  assert.equal((await request(`/documents/${doc.id}`, 'GET', null, 'Receptionist', 'SOURCE')).status, 200);
-  assert.equal((await request(`/documents/${doc.id}`, 'GET', null, 'Receptionist', 'UNRELATED')).status, 404);
+integration('Figure 5: a saved capture cannot skip required registration', async () => {
+  const rawCapture = await fixture('CAPTURE-DRAFT', { documentDirection: 'Incoming', intakeStatus: 'Pending Review',
+    intakeOfficeId: 'SOURCE', timeline: [{ action: 'hardware_scan' }] });
+  const resource = `/documents/${rawCapture.id}`;
+  assert.equal((await request(resource, 'PUT', { intakeStatus: 'Approved' }, 'Receptionist')).status, 403);
+  assert.equal((await request(resource + '/verify', 'POST', { intakeStatus: 'Approved' }, 'Admin')).status, 409);
+  assert.equal((await request(resource + '/send', 'POST', { toOfficeIds: ['OTHER'] }, 'Admin')).status, 400);
+  assert.equal((await raw.DocumentModel.findByPk(rawCapture.id)).intakeStatus, 'Pending Review');
+});
+
+integration('Figure 5: a location observation does not transfer custody or record receipt', async () => {
+  const doc = await fixture('LOCATION-OBSERVATION', { requiredDestinationOfficeId: 'OTHER', destinationReceiptConfirmed: false });
+  const event = await request('/device-events', 'POST', {
+    deviceId: 'FIXTURE-LOCATION-INPUT', eventType: 'rfid_detected', documentId: doc.id, officeId: 'OTHER',
+  });
+  assert.equal(event.status, 201, event.text);
+  const snapshot = await raw.DocumentModel.findByPk(doc.id);
+  assert.equal(snapshot.lastDetectedOfficeId, 'OTHER');
+  assert.equal(snapshot.currentOfficeId, 'SOURCE');
+  assert.equal(snapshot.destinationReceiptConfirmed, false);
 });
 
 integration('Audit follow-up: generic signing succeeds once and invalidates despite notification failure', async () => {
   for (const [before, after] of [['For Signing', 'Signed'], ['For Filing', 'Acknowledged']]) {
     const id = 'GENERIC-' + after;
-    await fixture(id, { status: before });
+    await fixture(id, { status: before, currentOfficeId: 'MAYOR' });
     for (const failure of [false, true]) {
-      await raw.DocumentModel.update({ status: before, timeline: [] }, { where: { id } });
+      await raw.DocumentModel.update({ status: before, timeline: [], mayorApprovalCleared: false }, { where: { id } });
       const previousInvalidations = invalidations;
       failNotifications = failure;
       try {
-        const result = await request(`/documents/${id}`, 'PUT', { status: after });
+        const result = await request(`/documents/${id}`, 'PUT', { status: after }, 'Mayor', 'MAYOR');
         assert.equal(result.status, 200, result.text);
         const saved = await raw.DocumentModel.findByPk(id);
         assert.equal(saved.status, after); assert.equal(saved.timeline.length, 1);

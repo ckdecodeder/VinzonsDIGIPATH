@@ -209,6 +209,13 @@ export const documentService = {
     });
   },
 
+  receiveLocal(id) {
+    return apiRequest(`/documents/${encodeURIComponent(id)}/receive-local`, {
+      method: 'POST',
+      body: JSON.stringify({ confirmReceipt: true }),
+    });
+  },
+
   processNote(id, action, note = '', operationId) {
     return apiRequest(`/documents/${id}/process-note`, {
       method: 'POST',

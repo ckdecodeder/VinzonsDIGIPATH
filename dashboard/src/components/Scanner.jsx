@@ -1,3 +1,6 @@
+import RegistrationFields from './RegistrationFields';
+import { focusFormError } from '../utils/formAccessibility';
+import { describeRegisteredRoute, getRegistrationMayorRequirement } from '../utils/registrationRouting';
 import { manilaDate } from '../utils/philippinesDateTime.js';
 import { createSubmissionGate } from '../utils/submissionGate';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -19,11 +22,7 @@ import {
   Building2,
   CheckCircle2,
   AlertCircle,
-  User,
-  Phone,
-  Mail,
   Flag,
-  MessageSquare,
   Eye,
   Image as ImageIcon,
   Wifi,
@@ -43,7 +42,6 @@ import { useLiveDevice } from "../hooks/useLiveDevice";
 import {
   offices as defaultOffices,
   documentTypes as defaultDocumentTypes,
-  priorityLevels,
   getPriorityInfo,
 } from "../data/mockData";
 import { getSortLayerHint, resolveSortLayer } from "../utils/sortLayer";
@@ -347,7 +345,6 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
   const defaultSourceOfficeId = currentUser?.officeId || offices[0]?.id || MAYORS_OFFICE_ID;
   const receptionOfficeId = currentUser?.officeId || MAYORS_OFFICE_ID;
   const mayorsOfficeId = offices.find(o => o.name?.toLowerCase().includes('mayor'))?.id || MAYORS_OFFICE_ID;
-  const getNextOfficeId = (fromOfficeId) => offices.find(o => o.id !== fromOfficeId)?.id || fromOfficeId;
   const isOtherDocumentType = (typeId) => {
     const docType = documentTypes.find(item => item.id === typeId);
     return docType?.category?.toLowerCase().includes('other');
@@ -445,7 +442,7 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
     priorityLevel: 'normal',
     fromOfficeId: defaultSourceOfficeId,
     originOfficeOther: '',
-    toOfficeId: getNextOfficeId(receptionOfficeId),
+    destinationOfficeId: '',
     dateReceived: manilaDate(),
     senderName: '',
     senderContact: '',
@@ -479,10 +476,10 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
     { key: 'documentTypeId', label: 'Document type', value: selectedDocumentTypeId },
     { key: 'subject', label: 'Document subject', value: formData.subject },
     { key: 'senderName', label: 'Sender name', value: formData.senderName },
-    { key: 'toOfficeId', label: 'Destination office', value: formData.toOfficeId },
+    { key: 'destinationOfficeId', label: 'Destination office', value: offices.find(office => office.id === formData.destinationOfficeId)?.id },
     {
       key: 'documentTypeOther',
-      label: 'Document type',
+      label: 'Specify document type',
       value: formData.documentTypeOther,
       when: isOtherDocumentType(formData.documentTypeId),
     },
@@ -1180,7 +1177,7 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
             priorityLevel: doc.priorityLevel || prev.priorityLevel,
             fromOfficeId: doc.currentOfficeId || doc.originOfficeId || prev.fromOfficeId,
             originOfficeOther: doc.originOfficeOther || prev.originOfficeOther,
-            toOfficeId: doc.destinationOfficeId || prev.toOfficeId,
+            destinationOfficeId: doc.destinationOfficeId || prev.destinationOfficeId,
             dateReceived: autoDate || doc.dateReceived || prev.dateReceived,
             senderName: autoSender,
             senderContact: doc.senderContact || prev.senderContact,
@@ -1530,10 +1527,12 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
   // STEP 2 → STEP 3: Proceed to review
   const handleProceedToReview = (e) => {
     e.preventDefault();
+    const form = e.currentTarget;
     const validation = validateScannerDetails();
     if (!validation.isValid) {
       setFormErrors(validation.errors);
       setFormErrorSummary(validation.summary);
+      focusFormError(form);
       return;
     }
     setFormErrors({});
@@ -1571,12 +1570,12 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
           documentDirection: 'Incoming',
           documentTypeId: formData.documentTypeId,
           documentTypeOther: formData.documentTypeOther,
-          priorityLevel: 'normal',
+          priorityLevel: formData.priorityLevel,
           status: 'Received',
           dateReceived: formData.dateReceived,
           originOfficeId: receptionOfficeId || scanOfficeId,
           originOfficeOther: formData.originOfficeOther.trim(),
-          destinationOfficeId: formData.toOfficeId,
+          destinationOfficeId: formData.destinationOfficeId,
           senderName: formData.senderName,
           senderContact: formData.senderContact,
           senderEmail: '',
@@ -1630,13 +1629,13 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
         documentDirection: 'Incoming',
         documentTypeId: formData.documentTypeId,
         documentTypeOther: isOtherDocumentType(formData.documentTypeId) ? formData.documentTypeOther.trim() : '',
-        priorityLevel: 'normal',
+        priorityLevel: formData.priorityLevel,
         status: 'Received',
         dateReceived: formData.dateReceived,
         originOfficeId: receptionOfficeId,
         originOfficeOther: formData.originOfficeOther.trim(),
         currentOfficeId: receptionOfficeId,
-        destinationOfficeId: formData.toOfficeId,
+        destinationOfficeId: formData.destinationOfficeId,
         senderName: formData.senderName,
         senderContact: formData.senderContact,
         senderEmail: '',
@@ -1738,7 +1737,7 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
       priorityLevel: 'normal',
       fromOfficeId: defaultSourceOfficeId,
       originOfficeOther: '',
-      toOfficeId: getNextOfficeId(receptionOfficeId),
+      destinationOfficeId: '',
       dateReceived: manilaDate(),
       senderName: '',
       senderContact: '',
@@ -1765,12 +1764,11 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
     return dt ? dt.category : 'Unknown';
   };
 
-  const requiresMayorApproval = Boolean(
-    documentTypes.find((type) => type.id === formData.documentTypeId)?.requiresMayorApproval,
-  );
-  const getInitialHandoffLabel = () => (
-    requiresMayorApproval ? "Mayor's Office for approval" : getOfficeName(formData.toOfficeId)
-  );
+  const requirement = getRegistrationMayorRequirement(documentTypes.find(type => type.id === selectedDocumentTypeId));
+  const getInitialHandoffLabel = () => {
+    if (requirement === 'approval' || requirement === 'signature') return `${getOfficeName(mayorsOfficeId)} for ${requirement}`;
+    return getOfficeName(formData.destinationOfficeId);
+  };
   const selectedPriority = { color: 'var(--text-muted)', bg: 'transparent' };
 
   const stepLabels = [
@@ -2203,175 +2201,16 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
               </div>
 
               <form onSubmit={handleProceedToReview} noValidate>
-                <p className="form-required-note">Fields marked with <span className="required-mark">*</span> are required.</p>
                 {formErrorSummary && (
-                  <div className="form-error-summary" role="alert">{formErrorSummary}</div>
+                  <div data-form-error tabIndex={-1} className="form-error-summary" role="alert">{formErrorSummary}</div>
                 )}
-                <div className="form-group">
-                  <label className="form-label" htmlFor="scan-subject">Document Subject <span className="required-mark">*</span></label>
-                  <input
-                    id="scan-subject"
-                    aria-invalid={Boolean(formErrors.subject)}
-                    aria-describedby={formErrors.subject ? 'scan-subject-error' : undefined}
-                    className={`form-input${formErrors.subject ? ' is-invalid' : ''}`}
-                    type="text"
-                    value={formData.subject}
-                    onChange={e => handleFormChange('subject', e.target.value)}
-                    placeholder={
-                      formData.subject
-                        ? 'e.g. Memorandum on Water Resource Management'
-                        : (isSubjectExtracting
-                          ? 'Extracting subject from scanned document...'
-                          : 'Enter document subject')
-                    }
-                    aria-required="true"
-                    autoFocus
-                  />
-                  {formErrors.subject && (
-                    <p id="scan-subject-error" className="form-field-error">{formErrors.subject}</p>
-                  )}
-                  {enrichmentHint && (
-                    <p className="form-hint" style={{ marginTop: '0.35rem', color: 'var(--warning)' }}>
-                      {enrichmentHint}
-                    </p>
-                  )}
-                </div>
-
-                <div className="form-grid">
-                  <div className="form-group">
-                    <label className="form-label" htmlFor="scan-documentTypeId">Document Type</label>
-                    <select id="scan-documentTypeId" className="form-select" required value={selectedDocumentTypeId}
-                      onChange={e => {
-                        const nextTypeId = e.target.value;
-                        handleFormChange('documentTypeId', nextTypeId);
-                        if (!isOtherDocumentType(nextTypeId)) {
-                          setFormErrors(prev => clearFieldError(prev, 'documentTypeOther'));
-                        }
-                      }}>
-                      <option value="" disabled>Choose a document type</option>
-                      {documentTypes.map(dt => (
-                        <option key={dt.id} value={dt.id}>{dt.category}</option>
-                      ))}
-                    </select>
-                    {getSortLayerHint(formData.documentTypeId) && (
-                      <p className="field-hint">{getSortLayerHint(formData.documentTypeId)}</p>
-                    )}
-                    {isOtherDocumentType(formData.documentTypeId) && (
-                      <div className="form-group" style={{ marginTop: '0.5rem', marginBottom: 0 }}>
-                        <label className="form-label" htmlFor="scan-documentTypeOther">Specify Document Type <span className="required-mark">*</span></label>
-                        <input
-                          id="scan-documentTypeOther"
-                          aria-invalid={Boolean(formErrors.documentTypeOther)}
-                          aria-describedby={formErrors.documentTypeOther ? 'scan-documentTypeOther-error' : undefined}
-                          className={`form-input${formErrors.documentTypeOther ? ' is-invalid' : ''}`}
-                          type="text"
-                          value={formData.documentTypeOther}
-                          onChange={e => handleFormChange('documentTypeOther', e.target.value)}
-                          placeholder="Specify document type"
-                          aria-required="true"
-                        />
-                        {formErrors.documentTypeOther && (
-                          <p id="scan-documentTypeOther-error" className="form-field-error">{formErrors.documentTypeOther}</p>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label" htmlFor="scan-dateReceived">Date Received</label>
-                    <input id="scan-dateReceived" className="form-input" type="date" value={formData.dateReceived}
-                      disabled required />
-                  </div>
-                </div>
-
-                <div className="form-group">
-                  <label className="form-label" htmlFor="scan-toOfficeId">Destination <span className="required-mark">*</span></label>
-                  <select
-                    id="scan-toOfficeId"
-                    aria-invalid={Boolean(formErrors.toOfficeId)}
-                    aria-describedby={formErrors.toOfficeId ? 'scan-toOfficeId-error' : undefined}
-                    className={`form-select${formErrors.toOfficeId ? ' is-invalid' : ''}`}
-                    value={formData.toOfficeId}
-                    onChange={e => handleFormChange('toOfficeId', e.target.value)}
-                    required
-                  >
-                    <option value="">Select a destination office</option>
-                    {offices.filter(office => office.id !== receptionOfficeId).map(office => (
-                      <option key={office.id} value={office.id}>{office.name}</option>
-                    ))}
-                  </select>
-                  {formErrors.toOfficeId && <p id="scan-toOfficeId-error" className="form-field-error">{formErrors.toOfficeId}</p>}
-                  <p className="field-hint">If this document type requires Mayor approval, it will be sent there first, then forwarded to your selected destination after approval.</p>
-                </div>
-
-                {/* Sender Information */}
-                <div style={{
-                  padding: '0.75rem', background: 'var(--bg-elevated)',
-                  borderRadius: 'var(--radius-md)', border: '1px solid var(--border-light)',
-                  marginBottom: '0.75rem',
-                }}>
-                  <p style={{ fontSize: '0.7rem', textTransform: 'uppercase', fontWeight: 600, color: 'var(--text-muted)', letterSpacing: '0.05em', marginBottom: '0.5rem' }}>
-                    <User size={12} style={{ display: 'inline', marginRight: '0.25rem' }} />
-                    External Sender
-                  </p>
-                  <div className="form-group">
-                    <label className="form-label" htmlFor="scan-senderName">Sender Name <span className="required-mark">*</span></label>
-                    <input
-                      id="scan-senderName"
-                      aria-invalid={Boolean(formErrors.senderName)}
-                      aria-describedby={formErrors.senderName ? 'scan-senderName-error' : undefined}
-                      className={`form-input${formErrors.senderName ? ' is-invalid' : ''}`}
-                      type="text"
-                      value={formData.senderName}
-                      onChange={e => handleFormChange('senderName', e.target.value)}
-                      placeholder="Full name of the sender"
-                      aria-required="true"
-                    />
-                    {formErrors.senderName && (
-                      <p id="scan-senderName-error" className="form-field-error">{formErrors.senderName}</p>
-                    )}
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label" htmlFor="scan-senderContact">
-                      <Phone size={12} style={{ display: 'inline', marginRight: '0.25rem' }} />
-                      Contact Number (Optional)
-                    </label>
-                    <input id="scan-senderContact" className="form-input" type="tel" value={formData.senderContact}
-                      onChange={e => handleFormChange('senderContact', e.target.value)}
-                      placeholder="09XX-XXX-XXXX" />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label" htmlFor="scan-originOfficeOther">From Office / Organization (Optional)</label>
-                    <input id="scan-originOfficeOther"
-                      className="form-input"
-                      type="text"
-                      value={formData.originOfficeOther}
-                      onChange={e => handleFormChange('originOfficeOther', e.target.value)}
-                      placeholder="School, agency, barangay, or organization"
-                    />
-                  </div>
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={formData.notifySender}
-                      onChange={e => setFormData({ ...formData, notifySender: e.target.checked })}
-                    />
-                    Send SMS tracking updates when a contact number is provided
-                  </label>
-                </div>
-
-                <div className="form-group">
-                  <label className="form-label" htmlFor="scan-remarks">
-                    <MessageSquare size={14} style={{ display: 'inline', marginRight: '0.25rem' }} />
-                    Remarks / Notes <span className="optional-pill">Optional</span>
-                  </label>
-                  <textarea id="scan-remarks" className="form-input" value={formData.remarks}
-                    onChange={e => handleFormChange('remarks', e.target.value)}
-                    placeholder="Additional notes or remarks about this document"
-                    rows={2}
-                    style={{ resize: 'vertical' }}
-                  />
-                </div>
-
+                <RegistrationFields id="scan" values={formData}
+                  errors={formErrors}
+                  offices={offices} origin={hardwareScannedDoc?.intakeOfficeId || receptionOfficeId} mayor={mayorsOfficeId}
+                  documentTypes={documentTypes} isOtherType={isOtherDocumentType(selectedDocumentTypeId)} showNotifySender
+                  subjectHint={enrichmentHint || (isSubjectExtracting ? 'Extracting the subject from the scanned document.' : '')}
+                  typeHint={getSortLayerHint(selectedDocumentTypeId)}
+                  onChange={handleFormChange} />
                 <div className="scanner-workflow-actions">
                   <button type="button" className="btn btn-secondary" onClick={handleRescan}>
                     <ArrowLeft size={16} /> Retake {capturedImages.length} {capturedImages.length === 1 ? 'page' : 'pages'}
@@ -2426,7 +2265,7 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
                 { label: 'Subject', value: formData.subject },
                 { label: 'Type', value: getDocTypeName(formData.documentTypeId) },
                 { label: 'Date Received', value: formData.dateReceived },
-                { label: 'Destination', value: getOfficeName(formData.toOfficeId) },
+                { label: 'Destination office', value: getOfficeName(formData.destinationOfficeId) },
                 { label: 'Sender', value: formData.senderName },
                 { label: 'Contact', value: formData.senderContact || '—' },
                 { label: 'From Org', value: formData.originOfficeOther || '—' },
@@ -2505,11 +2344,7 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
             Document Registered
           </h2>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginBottom: '1.5rem' }}>
-            {requiresMayorApproval
-              ? receptionOfficeId === mayorsOfficeId
-                ? `The scan was recorded at the Mayor's Office for approval. ${getOfficeName(formData.toOfficeId)} remains the requested destination.`
-                : `The scan was saved at Reception and sent to the Mayor's Office for approval. ${getOfficeName(formData.toOfficeId)} remains the requested destination.`
-              : `The scan was saved at Reception and sent to ${getOfficeName(formData.toOfficeId)} for receipt.`}
+            {describeRegisteredRoute(registeredDoc, getOfficeName)}
           </p>
 
           {sortStatus && (
@@ -2530,7 +2365,7 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
               { label: 'Tracking number', value: registeredDoc?.trackingNumber || 'Open the record for tracking details' },
               { label: 'Subject', value: formData.subject },
               { label: 'Sender', value: formData.senderName },
-              { label: 'Destination', value: getOfficeName(formData.toOfficeId) },
+              { label: 'Destination office', value: getOfficeName(registeredDoc?.requiredDestinationOfficeId || registeredDoc?.destinationOfficeId) },
             ].map((item, i) => (
               <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', marginTop: i ? '0.5rem' : 0, fontSize: '0.85rem' }}>
                 <span style={{ color: 'var(--text-muted)' }}>{item.label}</span>

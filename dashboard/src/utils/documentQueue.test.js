@@ -2,7 +2,7 @@ import { countWorkflowStatuses } from './documentWorkflow.js';
 import { formatPhilippinesDateParts, formatPhilippinesDateTime } from './philippinesDateTime.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { matchesQueue, matchesReceptionQueue } from './documentQueue.js';
+import { getDocumentNextAction, matchesQueue, matchesReceptionQueue } from './documentQueue.js';
 
 const mayor = { role: 'Mayor', officeId: 'MAYOR' };
 const receptionist = { role: 'Receptionist', officeId: 'RECEPTION' };
@@ -36,12 +36,22 @@ test('dashboard action chips exclude other custody and terminal or rejected trac
   assert.equal(matchesQueue(document('Received', { priorityLevel: 'urgent' }), 'Urgent active', mayor), true);
 });
 
-test('global approval send work and Admin corrections stay in action queues outside their own custody', () => {
+test('staff queues exclude send and correction actions outside their office custody', () => {
   const otherOffice = document('Signed', { currentOfficeId: 'OTHER' });
-  assert.equal(matchesQueue(otherOffice, 'Needs your action', mayor), true);
+  assert.equal(matchesQueue(otherOffice, 'Needs your action', mayor), false);
   assert.equal(matchesQueue({ ...otherOffice, sendHistory: [{ active: true }] }, 'Needs your action', mayor), false);
-  assert.equal(matchesQueue(document('Received', { currentOfficeId: 'OTHER', intakeStatus: 'Rejected' }), 'Needs your action', { role: 'Admin', officeId: 'ADMIN' }), true);
+  assert.equal(matchesQueue(document('Received', { currentOfficeId: 'OTHER', intakeStatus: 'Rejected' }), 'Needs your action', { role: 'Admin', officeId: 'ADMIN' }), false);
   assert.equal(matchesQueue(document('Received', { currentOfficeId: 'OTHER', intakeStatus: 'Rejected' }), 'Needs your action', mayor), false);
+});
+
+test('same-office receipt, explicit Mayor decision and confirmed return appear as separate actions', () => {
+  const approval = document('Received', { mayorRequirement: 'approval', localReceiptRequired: true });
+  assert.equal(getDocumentNextAction(approval, mayor), 'Receive document');
+  assert.equal(getDocumentNextAction({ ...approval, localReceiptConfirmed: true }, mayor), 'Approve document');
+  assert.equal(getDocumentNextAction({ ...approval, localReceiptConfirmed: true, mayorRequirement: 'signature' }, mayor), 'Mark as signed');
+  const returning = document('In Transit', { originOfficeId: 'RECEPTION', intakeStatus: 'Rejected' });
+  assert.equal(getDocumentNextAction(returning, receptionist), '');
+  assert.equal(getDocumentNextAction({ ...returning, currentOfficeId: 'RECEPTION', status: 'Received' }, receptionist), 'Return to sender');
 });
 
 test('incoming copy receipt is actionable while an office sender only tracks another office', () => {

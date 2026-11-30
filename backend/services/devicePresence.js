@@ -134,11 +134,9 @@ const recordHardwareDeviceEvent = async (req, eventType) => {
   await event.save();
 
   if (event.eventType === 'rfid_detected' && event.documentId) {
-    const detectedDoc = await Document.findOne({ id: event.documentId }).lean();
     const detectionUpdates = {
       ...(event.rfidTag ? { rfidTag: event.rfidTag } : {}),
       ...(event.officeId ? { lastDetectedOfficeId: event.officeId, lastDetectedAt: event.timestamp } : {}),
-      ...(event.officeId && detectedDoc?.status !== 'Archived' ? { currentOfficeId: event.officeId } : {}),
     };
 
     await appendDocumentTimeline(

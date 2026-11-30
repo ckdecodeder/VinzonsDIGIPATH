@@ -37,6 +37,21 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-11-30] - Implement approved Figure 5 conformance plan
+
+- FIX / LOCAL on main at a91900a. New registrations record a stable destination and separate Direct, Approval required and Signature required rules. Confirmed receipts govern custody and return handling. Shared-office receipt uses the same confirmation without a self-transfer. Archive records the selected final attachment and preserves it after restore. Registration entry points now share the same fields and preserve drafts on failure. Updated the figure notes and [verification record](docs/FIGURE_5_CONFORMANCE_AND_UI_PLAN_2026-11-30.md).
+- Validation passed on synthetic records: 100 selected backend tests on disposable PostgreSQL 18, 125 dashboard tests, production build, two runs of the additive schema upgrade on a populated disposable database, and the Edge rehearsal. The browser covered direct, approval-only and rejection/signature paths through archive, same-office receipt, two Reception entry points and failure recovery. Disposable services stopped. The software scanner endpoint and location event were tested with fictional data. No physical hardware or SMS test.
+- No production data, configuration, commit, push or deployment changes. Additive schema changes are present in source only. Keep audit events and final-file references intact during rollback. Use a compatible frontend/backend pair and verify backup/restore before a later authorized release. Confirm legacy document type classifications and accept the approved Figure 5 wording with staff on the presentation installation before claiming full live conformance.
+
+## [2026-11-30] - Propose Figure 5 conformance and shared staff forms
+
+- DOCS / LOCAL on main at a91900a. The [implementation and acceptance plan](docs/FIGURE_5_CONFORMANCE_AND_UI_PLAN_2026-11-30.md) maps all seven findings to proposed workflow and UI changes, assigns workstreams and defines evidence for each flowchart branch. Two agents reviewed the workflow and forms. Verified plan coverage against the audit and current call sites. No implementation, test run, data change or deployment. Remove this plan and entry to reverse. Application work awaits plan approval.
+
+## [2026-11-30] - Audit current Figure 5 conformance
+
+- AUDIT / LOCAL on main at a91900a. [Conformance report](docs/FIGURE_5_CONFORMANCE_AUDIT_2026-11-30.md) records seven findings and maps the implemented workflow to the supplied diagram. Six targeted HTTP probes reproduced the recorded behaviors. Selected PostgreSQL backend suite passed 95 tests, dashboard suite passed 122 tests, the production build passed and both staff journeys reached archive in Edge. Disposable services stopped. SMS, hardware and live installation were outside verification.
+- Application code, production data, configuration and deployment were untouched. Remove the report and this entry to reverse the document update. Next decisions are the Mayor approval modes and intentional local intake exceptions. Prioritize fixing the signature requirement and return custody.
+
 ## [2026-11-30] - Clarify Reception destination wording
 
 - FIX / LOCAL on main at a24b8eb. Both manual Reception forms use Destination office. Direct routes no longer repeat the selected office. Mayor receipt and signature guidance appears when applicable. Six rendered-component checks, 26 focused workflow tests and the production build passed. No data or deployment changes. Revert the label and hint edits together to roll back. The running presentation build remains unverified.
