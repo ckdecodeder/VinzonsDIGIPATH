@@ -1122,7 +1122,6 @@ function App() {
                 currentUser={currentUser}
                 currentRole={currentRole}
                 onAdd={handleAddArchive}
-                onEditDocument={handleEditDocument}
                 onNotify={notifyUser}
               />
             );
@@ -1244,7 +1243,6 @@ function App() {
                 currentUser={currentUser}
                 currentRole={currentRole}
                 onAdd={handleAddArchive}
-                onEditDocument={handleEditDocument}
                 onNotify={notifyUser}
               />
             );

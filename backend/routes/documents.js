@@ -430,10 +430,13 @@ router.post('/:id/register-scan', scannerRoles, asyncHandler(async (req, res) =>
   }
   const key = commandIds.at(-1);
   const deferred = [];
+  let alreadyRegistered = false;
+  let createdTransmission = false;
   const saved = await withModelTransaction(Document._Model, async () => {
     const doc = await Document.findOne({ id: req.params.id, ...(await getScopedDocumentQueryWithTransmissions(req)) }).forUpdate();
     if (!doc) throw createHttpError('Scan record not found.', 404);
     if ((doc.timeline || []).some(event => event.action === 'scanner_intake' && event.referenceId === key && event.userId === req.user.id)) {
+      alreadyRegistered = true;
       return doc;
     }
     if (doc.intakeStatus !== 'Pending Review') throw createHttpError('This intake has already been registered.', 409);
@@ -470,11 +473,26 @@ router.post('/:id/register-scan', scannerRoles, asyncHandler(async (req, res) =>
     await doc.save();
     const firstDestination = doc.routePlan?.[1];
     if (firstDestination && !localReceiptPending(doc)) {
+      createdTransmission = true;
       return (await startDocumentHandoff(req, doc, [firstDestination], 'External', deferred)).document;
     }
     return doc;
   });
   for (const effect of deferred) await effect();
+  if (!alreadyRegistered) {
+    await runPostSaveSideEffects('register_scan_log', () => createLogEntry(req, 'document_scanned', `Registered scanned document: ${saved.subject}`, saved.id));
+    if (!createdTransmission) {
+      await runPostSaveSideEffects('register_scan_notify', () => createNotification({
+        officeId: saved.currentOfficeId,
+        title: 'Document registered',
+        message: `${saved.trackingNumber} was registered and is awaiting receipt at this office.`,
+        type: 'info',
+        referenceType: 'document',
+        referenceId: saved.id,
+        page: 'documents',
+      }));
+    }
+  }
   broadcastDataInvalidate(['documents', 'transmissions', 'notifications', 'logs']);
   res.json(saved);
 }));
@@ -639,6 +657,10 @@ router.put('/:id', allRoles, asyncHandler(async (req, res) => {
   for (const field of ['requestedMayorAction', 'requiredDestinationOfficeId', 'destinationReceiptConfirmed', 'mayorRequirement',
     'mayorApprovalCleared', 'localReceiptRequired', 'localReceiptConfirmed', 'sendHistory', 'sendQueue', 'routePlan',
     'routeStep', 'preTransitStatus', 'lastRoutedAt']) delete updates[field];
+  if (updates.documentTypeId !== undefined && updates.documentTypeId !== existingDoc.documentTypeId
+    && !existingDoc.mayorRequirement && (existingDoc.intakeStatus || 'Approved') !== 'Pending Review') {
+    updates.mayorRequirement = await mayorRequirementFor(existingDoc);
+  }
   // Only confirmed workflow receipts change the current office.
   delete updates.currentOfficeId;
   // While still in intake, allow From/To from the scanner form so the destined
@@ -901,6 +923,7 @@ router.post('/:id/resubmit', documentCreateRoles, asyncHandler(async (req, res) 
       )),
       {
         ...buildResubmissionUpdates(doc),
+        ...(doc.currentOfficeId === reviewOffice ? { destinationOfficeId: doc.requiredDestinationOfficeId || reviewOffice } : {}),
         destinationReceiptConfirmed: false,
         localReceiptRequired: doc.currentOfficeId === reviewOffice,
         localReceiptConfirmed: false,

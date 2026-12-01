@@ -173,6 +173,38 @@ test('inbound Outgoing document for Receptionist prompts receipt while in transi
   assert.equal(getDocumentNextAction(receivedIntermediate, receptionist, [{ ...delivery[0], receivedBy: 'RECEP-1' }]), 'Send document');
 });
 
+test('Mayor next action prompts Send document when destination receipt is pending and Complete processing when cleared at destination', () => {
+  const approvedForTreasury = document('Received', {
+    mayorRequirement: 'approval',
+    mayorApprovalCleared: true,
+    requiredDestinationOfficeId: 'TREASURY',
+    destinationReceiptConfirmed: false,
+  });
+  assert.equal(getDocumentNextAction(approvedForTreasury, mayor), 'Send document');
+
+  const signedForTreasury = document('Signed', {
+    mayorRequirement: 'signature',
+    mayorApprovalCleared: true,
+    requiredDestinationOfficeId: 'TREASURY',
+    destinationReceiptConfirmed: false,
+  });
+  assert.equal(getDocumentNextAction(signedForTreasury, mayor), 'Send document');
+
+  const directAtMayor = document('Received', {
+    mayorRequirement: 'direct',
+    requiredDestinationOfficeId: 'MAYOR',
+    destinationReceiptConfirmed: true,
+  });
+  assert.equal(getDocumentNextAction(directAtMayor, mayor), 'Complete processing');
+
+  const legacyNoDestination = document('Received', {
+    requiredDestinationOfficeId: '',
+    destinationReceiptConfirmed: false,
+  });
+  assert.equal(getDocumentNextAction(legacyNoDestination, { role: 'Admin', officeId: 'MAYOR' }), 'Review historical receipt');
+  assert.equal(getDocumentNextAction(legacyNoDestination, mayor), 'Record an action');
+});
+
 test('ReceptionistDashboard guards Return to Sender, surfaces inbound Outgoing deliveries, and sets explicit button types', () => {
   const source = fs.readFileSync(new URL('../pages/ReceptionistDashboard.jsx', import.meta.url), 'utf8');
   assert.match(source, /import\s*\{[^}]*\bcanReturnToSender\b[^}]*\blocalReceiptPending\b[^}]*\}\s*from\s*'\.\.\/utils\/documentActionRules'/);

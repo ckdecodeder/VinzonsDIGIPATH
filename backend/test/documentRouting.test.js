@@ -3,7 +3,6 @@ const assert = require('node:assert/strict');
 const {
   buildInitialOfficeRoute,
   normalizePriorityLevel,
-  getStatusAfterSend,
   canSendDocument,
   buildResubmissionUpdates,
   buildSendTransition,
@@ -88,12 +87,6 @@ test('initial reception and Mayor approval combine as separate workflow decision
 test('priority values are preserved when valid and default to normal otherwise', () => {
   assert.equal(normalizePriorityLevel(' UrGent '), 'urgent');
   assert.equal(normalizePriorityLevel('invalid'), 'normal');
-});
-
-test('sending a completed document preserves its signed or acknowledged status', () => {
-  assert.equal(getStatusAfterSend('Signed'), 'Signed');
-  assert.equal(getStatusAfterSend('Acknowledged'), 'Acknowledged');
-  assert.equal(getStatusAfterSend('For Signing'), 'Received');
 });
 
 test('test_send_gate_blocks_required_unapproved_document', () => {

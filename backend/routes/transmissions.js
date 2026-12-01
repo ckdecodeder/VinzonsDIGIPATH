@@ -153,9 +153,10 @@ router.put('/:id', allRoles, asyncHandler(async (req, res) => {
     const doc = result.document;
     await runSideEffect(() => createLogEntry(req, 'transmission_received', `Received transmission for "${doc.subject}" at ${toOffice}`, trans.id));
     await runSideEffect(() => createNotification({
-      officeId: trans.fromOfficeId, title: 'Route acknowledged',
+      ...(doc.documentDirection === 'Outgoing' && trans.sentBy ? { userId: trans.sentBy } : { officeId: trans.fromOfficeId }),
+      title: 'Route acknowledged',
       message: `${doc.trackingNumber} was received by ${toOffice}.`, type: 'success',
-      referenceType: 'transmission', referenceId: trans.id, page: 'transmissions',
+      referenceType: 'document', referenceId: doc.id, page: 'documents',
     }));
     await runSideEffect(() => notifyApprovalUsers({
       title: 'Transmission received', message: `${doc.trackingNumber} was acknowledged at ${toOffice}.`,

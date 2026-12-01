@@ -31,7 +31,11 @@ export const isDocumentVisibleToUser = (doc, currentUser, { role, sentDocumentId
   const officeId = currentUser.officeId;
   if (!officeId) return false;
 
-  if (currentUser.role === 'Receptionist' && doc.documentDirection === 'Incoming' && doc.intakeOfficeId === officeId) {
+  if (currentUser.role === 'Receptionist' && doc.documentDirection === 'Incoming' && (
+    doc.intakeOfficeId === officeId
+    || doc.originOfficeId === officeId
+    || (doc.sendHistory || []).some((event) => event.fromOfficeId === officeId)
+  )) {
     return true;
   }
 

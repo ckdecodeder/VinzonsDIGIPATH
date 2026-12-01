@@ -388,6 +388,9 @@ router.put('/devices/scans/:documentId', deviceLimiter, requireDeviceApiKey, asy
       return res.json({ documentId: doc.id, document: doc.toObject?.() || doc, skipped: 'not-first-page' });
     }
   }
+  if (doc.intakeStatus !== 'Pending Review') {
+    return res.json({ documentId: doc.id, document: doc.toObject?.() || doc, skipped: 'already-registered' });
+  }
 
   const now = new Date().toISOString();
   const set = { updatedAt: now };
@@ -411,11 +414,24 @@ router.put('/devices/scans/:documentId', deviceLimiter, requireDeviceApiKey, asy
   const aiDocTypeId = req.body.documentTypeId?.trim();
   if (aiDocTypeId) set.documentTypeId = aiDocTypeId;
 
+  let skipped = false;
   const updated = await Document.findOneAndUpdate(
     { id: req.params.documentId },
     { $set: set },
-    updateOptions,
+    {
+      ...updateOptions,
+      validate: (current) => {
+        if (current.intakeStatus !== 'Pending Review') {
+          skipped = true;
+          return false;
+        }
+      },
+    },
   );
+  if (!updated) return res.status(404).json({ message: 'Document not found' });
+  if (skipped) {
+    return res.json({ documentId: updated.id, document: updated.toObject?.() || updated, skipped: 'already-registered' });
+  }
 
   await createLogEntry(req, 'document_ai_enriched', `AI enriched scanned document: ${updated.subject}`, updated.id, 'hardware');
 

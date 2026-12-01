@@ -74,7 +74,6 @@ const ArchiveList = ({
   currentUser,
   currentRole,
   onAdd,
-  onEditDocument,
   onNotify,
 }) => {
   const formId = useId();
@@ -97,7 +96,6 @@ const ArchiveList = ({
   const [pageSize, setPageSize] = useState(20);
   const [page, setPage] = useState(1);
   const [previewFile, setPreviewFile] = useState(null);
-  const [previewDoc, setPreviewDoc] = useState(null);
   const [formData, setFormData] = useState({
     documentId: initialDocumentId,
     date: manilaDate(),
@@ -141,42 +139,12 @@ const ArchiveList = ({
     return office ? office.name : "Unknown Office";
   };
 
-  const openPreview = (file, doc) => {
-    setPreviewDoc(doc);
+  const openPreview = (file) => {
     setPreviewFile(file);
   };
 
   const closePreview = () => {
     setPreviewFile(null);
-    setPreviewDoc(null);
-  };
-
-  const canEditRotation = currentRole === "admin" || currentRole === "mayor";
-
-  const handleSaveRotatedAttachment = async (rotatedFile) => {
-    if (!previewDoc || !onEditDocument) {
-      throw new Error("This scan cannot be saved right now.");
-    }
-
-    const existingFiles = getDocumentFiles(previewDoc);
-    const updatedFiles = existingFiles.map((file) => (
-      file.id === rotatedFile.id ? rotatedFile : file
-    ));
-
-    const savedDoc = await onEditDocument({
-      ...previewDoc,
-      scannedFiles: updatedFiles,
-      scannedImageUrl:
-        updatedFiles[0]?.url ||
-        updatedFiles[0]?.dataUrl ||
-        previewDoc.scannedImageUrl,
-    });
-
-    const savedFile =
-      getDocumentFiles(savedDoc).find((file) => file.id === rotatedFile.id) ||
-      rotatedFile;
-    setPreviewDoc(savedDoc);
-    setPreviewFile(savedFile);
   };
 
   const getArchiveTimeline = (archive, doc) => {
@@ -588,7 +556,7 @@ const ArchiveList = ({
                               <button
                                 type="button"
                                 className="attachment-link"
-                                onClick={() => openPreview(file, doc)}
+                                onClick={() => openPreview(file)}
                               >
                                 <Eye size={14} />
                                 <span>{file.name}</span>
@@ -688,7 +656,7 @@ const ArchiveList = ({
                           <option value="">Select the final attachment</option>
                           {reviewFiles.map(file => <option key={file.id} value={file.id}>{file.name}</option>)}
                         </select>
-                        {finalFile && <button type="button" className="attachment-link" disabled={saving} onClick={() => openPreview(finalFile, reviewDoc)}>
+                        {finalFile && <button type="button" className="attachment-link" disabled={saving} onClick={() => openPreview(finalFile)}>
                           <Eye size={16} /> Preview selected attachment
                         </button>}
                       </div>
@@ -750,9 +718,8 @@ const ArchiveList = ({
       {previewFile && (
         <ScannedPreviewModal
           file={previewFile}
-          canEdit={!showForm && canEditRotation}
+          canEdit={false}
           onClose={closePreview}
-          onSaveRotated={handleSaveRotatedAttachment}
           onNotify={onNotify}
         />
       )}

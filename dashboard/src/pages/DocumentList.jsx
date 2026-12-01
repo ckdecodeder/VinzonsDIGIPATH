@@ -52,8 +52,6 @@ import {
 
 const priorityLevels = ['All', ...defaultPriorityLevels.map(level => level.label)];
 
-const OTHER_OFFICE_VALUE = '__external_source__';
-
 const DocumentList = ({
   documents,
   transmissions = [],

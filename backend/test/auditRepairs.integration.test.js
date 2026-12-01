@@ -830,3 +830,152 @@ integration('Figure 5: complete_document logs activity, notifies approval roles,
   assert.deepEqual(notifications.map(n => n.role).sort(), ['Admin', 'Mayor']);
   assert.ok(notifications.every(n => n.type === 'success' && n.referenceType === 'document' && n.page === 'documents'));
 });
+
+integration('Late AI enrichment enriches Pending Review scans but skips already-registered documents', async () => {
+  await fixture('AI-ENRICH-PENDING', { intakeStatus: 'Pending Review', subject: 'Scanned Document', senderName: 'Scanner Device', dateReceived: '2026-10-01', documentTypeId: 'TYPE' });
+  const enriched = await request('/devices/scans/AI-ENRICH-PENDING', 'PUT', {
+    extractedTitle: 'AI Enriched Title', extractedSender: 'Juan Dela Cruz', extractedDate: '2026-10-02', documentTypeId: 'TYPE',
+  });
+  assert.equal(enriched.status, 200, enriched.text);
+  assert.equal(enriched.body.skipped, undefined);
+  assert.equal(enriched.body.document.subject, 'AI Enriched Title');
+  assert.equal(enriched.body.document.senderName, 'Juan Dela Cruz');
+  assert.equal(enriched.body.document.dateReceived, '2026-10-02');
+  assert.equal(await raw.LogModel.count({ where: { action: 'document_ai_enriched', referenceId: 'AI-ENRICH-PENDING' } }), 1);
+
+  await fixture('AI-ENRICH-REGISTERED', { intakeStatus: 'Approved', subject: 'Staff Confirmed Subject', senderName: 'Staff Confirmed Sender', dateReceived: '2026-10-05', documentTypeId: 'TYPE' });
+  await raw.DocumentTypeModel.create({ id: 'AI-OTHER-TYPE', category: 'AI Other Type', requiresMayorApproval: false });
+  const prevInvalidations = invalidations;
+  const skipped = await request('/devices/scans/AI-ENRICH-REGISTERED', 'PUT', {
+    extractedTitle: 'Stale AI Title', extractedSender: 'Stale AI Sender', extractedDate: '2026-09-01', documentTypeId: 'AI-OTHER-TYPE',
+  });
+  assert.equal(skipped.status, 200, skipped.text);
+  assert.equal(skipped.body.skipped, 'already-registered');
+  const saved = await raw.DocumentModel.findByPk('AI-ENRICH-REGISTERED');
+  assert.equal(saved.subject, 'Staff Confirmed Subject');
+  assert.equal(saved.senderName, 'Staff Confirmed Sender');
+  assert.equal(saved.dateReceived, '2026-10-05');
+  assert.equal(saved.documentTypeId, 'TYPE');
+  assert.equal(await raw.LogModel.count({ where: { action: 'document_ai_enriched', referenceId: 'AI-ENRICH-REGISTERED' } }), 0);
+  assert.equal(invalidations, prevInvalidations);
+});
+
+integration('Shared Mayor-office reject, return-to-sender, and resubmit restores destinationOfficeId for public tracking', async () => {
+  await raw.DocumentTypeModel.create({ id: 'SHARED-MAYOR-SIGN', category: 'Shared Mayor Sign', requiresMayorApproval: true });
+  const created = await request('/documents', 'POST', {
+    subject: 'Shared Mayor intake', senderName: 'External Citizen', destinationOfficeId: 'OTHER',
+    documentTypeId: 'SHARED-MAYOR-SIGN', scannedFiles: [{ name: 'fixture.png', dataUrl: png }],
+  }, 'Receptionist', 'MAYOR');
+  assert.equal(created.status, 201, created.text);
+  const id = created.body.id;
+  assert.equal((await request(`/documents/${id}/receive-local`, 'POST', { confirmReceipt: true }, 'Mayor', 'MAYOR')).status, 200);
+  assert.equal((await request(`/documents/${id}/verify`, 'POST', { intakeStatus: 'Rejected', rejectionReason: 'Missing signature annex' }, 'Mayor', 'MAYOR')).status, 200);
+  const returned = await request(`/documents/${id}/return-to-sender`, 'POST', {}, 'Receptionist', 'MAYOR');
+  assert.equal(returned.status, 200, returned.text);
+  assert.equal(returned.body.destinationOfficeId, '');
+
+  const resubmitted = await request(`/documents/${id}/resubmit`, 'POST', { correctionNote: 'Attached corrected annex' }, 'Receptionist', 'MAYOR');
+  assert.equal(resubmitted.status, 200, resubmitted.text);
+  assert.equal(resubmitted.body.destinationOfficeId, 'OTHER');
+
+  const { publicRecord } = require('../routes/tracking');
+  const offices = (await raw.OfficeModel.findAll()).map(row => row.toJSON());
+  const tracked = publicRecord(resubmitted.body, offices, []);
+  assert.equal(tracked.destinationOffice, 'OTHER');
+  assert.notEqual(tracked.destinationOffice, 'Not recorded');
+});
+
+integration('register-scan logs staff document_scanned activity and notifies local receipt once on replay', async () => {
+  const deviceId = 'REGSIDE-TEST';
+  const pdf = [{ name: 'registered.pdf', type: 'application/pdf', dataUrl: 'data:application/pdf;base64,JVBERi0xLjQKJSVFT0YK' }];
+  const captureScan = async (cmdId) => {
+    assert.equal((await request('/commands', 'POST', { id: cmdId, deviceId, command: 'SCAN', payload: { officeId: 'SOURCE' } })).status, 201);
+    const uploaded = await request('/devices/scans', 'POST', { deviceId, commandId: cmdId, attachment: { name: `${cmdId}.png`, type: 'image/png', dataUrl: png } });
+    assert.equal(uploaded.status, 201, uploaded.text);
+    return uploaded.body.document;
+  };
+
+  const localScan = await captureScan('REGSIDE-LOCAL');
+  const localBody = {
+    subject: 'Local scan registration', senderName: 'Walk-in Sender', destinationOfficeId: 'SOURCE', documentTypeId: 'TYPE',
+    scannedFiles: pdf, scannerRegistration: { originalPageIds: localScan.scannedFiles.map(p => p.id), commandIds: ['REGSIDE-LOCAL'], retake: false },
+  };
+  assert.equal((await request(`/documents/${localScan.id}/register-scan`, 'POST', localBody)).status, 200);
+  assert.equal((await request(`/documents/${localScan.id}/register-scan`, 'POST', localBody)).status, 200);
+  const localLogs = await raw.LogModel.findAll({ where: { action: 'document_scanned', referenceId: localScan.id, userId: 'TEST-USER' } });
+  assert.equal(localLogs.length, 1);
+  assert.match(localLogs[0].details, /Registered scanned document: Local scan registration/);
+  const localNotes = await raw.NotificationModel.findAll({ where: { referenceId: localScan.id, title: 'Document registered' } });
+  assert.equal(localNotes.length, 1);
+  assert.equal(localNotes[0].officeId, 'SOURCE');
+  assert.equal(localNotes[0].referenceType, 'document');
+  assert.equal(localNotes[0].page, 'documents');
+
+  const routedScan = await captureScan('REGSIDE-ROUTED');
+  const routedBody = {
+    subject: 'Routed scan registration', senderName: 'Walk-in Sender', destinationOfficeId: 'OTHER', documentTypeId: 'TYPE',
+    scannedFiles: pdf, scannerRegistration: { originalPageIds: routedScan.scannedFiles.map(p => p.id), commandIds: ['REGSIDE-ROUTED'], retake: false },
+  };
+  assert.equal((await request(`/documents/${routedScan.id}/register-scan`, 'POST', routedBody)).status, 200);
+  assert.equal((await request(`/documents/${routedScan.id}/register-scan`, 'POST', routedBody)).status, 200);
+  assert.equal(await raw.LogModel.count({ where: { action: 'document_scanned', referenceId: routedScan.id, userId: 'TEST-USER' } }), 1);
+  assert.equal(await raw.NotificationModel.count({ where: { referenceId: routedScan.id, title: 'Document registered' } }), 0);
+});
+
+integration('PUT /documents/:id freezes mayorRequirement when changing documentTypeId on a legacy signature document', async () => {
+  await raw.DocumentTypeModel.create({ id: 'LEGACY-SIGN-TYPE', category: 'Legacy Signature', requiresMayorApproval: true });
+  await fixture('LEGACY-FREEZE-DOC', {
+    currentOfficeId: 'MAYOR', originOfficeId: 'SOURCE', destinationOfficeId: 'MAYOR', requiredDestinationOfficeId: 'OTHER',
+    destinationReceiptConfirmed: false, status: 'Received', documentTypeId: 'LEGACY-SIGN-TYPE', mayorRequirement: null, mayorApprovalCleared: false,
+  });
+
+  const edited = await request('/documents/LEGACY-FREEZE-DOC', 'PUT', { documentTypeId: 'TYPE' }, 'Mayor', 'MAYOR');
+  assert.equal(edited.status, 200, edited.text);
+  assert.equal(edited.body.documentTypeId, 'TYPE');
+  assert.equal(edited.body.mayorRequirement, 'signature');
+
+  const sendBlocked = await request('/documents/LEGACY-FREEZE-DOC/send', 'POST', { toOfficeIds: ['OTHER'] }, 'Mayor', 'MAYOR');
+  assert.equal(sendBlocked.status, 400, sendBlocked.text);
+
+  await fixture('LEGACY-CLEAR-TYPE', {
+    currentOfficeId: 'MAYOR', originOfficeId: 'SOURCE', destinationOfficeId: 'MAYOR', requiredDestinationOfficeId: 'OTHER',
+    destinationReceiptConfirmed: false, status: 'Received', documentTypeId: 'LEGACY-SIGN-TYPE', mayorRequirement: null, mayorApprovalCleared: false,
+  });
+  const cleared = await request('/documents/LEGACY-CLEAR-TYPE', 'PUT', { documentTypeId: '' }, 'Admin', 'MAYOR');
+  assert.equal(cleared.status, 200, cleared.text);
+  assert.equal(cleared.body.mayorRequirement, 'signature');
+
+  await fixture('PENDING-SCAN-EDIT', {
+    currentOfficeId: 'SOURCE', originOfficeId: 'SOURCE', status: 'Received', intakeStatus: 'Pending Review',
+    documentTypeId: 'TYPE', mayorRequirement: null,
+  });
+  const pendingEdit = await request('/documents/PENDING-SCAN-EDIT', 'PUT', { documentTypeId: 'LEGACY-SIGN-TYPE' }, 'Admin', 'SOURCE');
+  assert.equal(pendingEdit.status, 200, pendingEdit.text);
+  assert.equal(pendingEdit.body.mayorRequirement, null);
+});
+
+integration('Receipt confirmation sends Route acknowledged notification pointing to the document', async () => {
+  const created = await request('/documents', 'POST', {
+    subject: 'Route ack notification fixture', senderName: 'Fixture', destinationOfficeId: 'OTHER',
+    documentTypeId: 'TYPE', scannedFiles: [{ name: 'fixture.png', dataUrl: png }],
+  }, 'Office', 'SOURCE');
+  assert.equal(created.status, 201, created.text);
+  const doc = created.body;
+  const delivery = await raw.TransmissionModel.findOne({ where: { documentId: doc.id, toOfficeId: 'OTHER' } });
+  assert.ok(delivery);
+
+  const incomingNote = await raw.NotificationModel.findOne({ where: { officeId: 'OTHER', title: 'Incoming document route', referenceId: delivery.id } });
+  assert.ok(incomingNote);
+  assert.equal(incomingNote.referenceType, 'transmission');
+  assert.equal(incomingNote.page, 'transmissions');
+
+  const receipt = await request(`/transmissions/${delivery.id}`, 'PUT', { confirmReceipt: true }, 'Office', 'OTHER');
+  assert.equal(receipt.status, 200, receipt.text);
+
+  const ackNote = await raw.NotificationModel.findOne({ where: { userId: 'TEST-USER', title: 'Route acknowledged', referenceId: doc.id } });
+  assert.ok(ackNote);
+  assert.equal(ackNote.officeId, null);
+  assert.equal(ackNote.referenceType, 'document');
+  assert.equal(ackNote.referenceId, doc.id);
+  assert.equal(ackNote.page, 'documents');
+});

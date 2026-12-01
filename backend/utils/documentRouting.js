@@ -6,10 +6,6 @@ const normalizePriorityLevel = (value) => {
   return ['urgent', 'high', 'normal', 'low'].includes(level) ? level : 'normal';
 };
 
-const getStatusAfterSend = (status) => (
-  ['Signed', 'Acknowledged'].includes(status) ? status : 'Received'
-);
-
 const canSendDocument = ({ requiresMayorApproval, mayorApprovalCleared }) => (
   !requiresMayorApproval || Boolean(mayorApprovalCleared)
 );
@@ -224,7 +220,6 @@ module.exports = {
   localReceiptPending,
   buildInitialOfficeRoute,
   normalizePriorityLevel,
-  getStatusAfterSend,
   canSendDocument,
   canArchiveDocument,
   buildResubmissionUpdates,

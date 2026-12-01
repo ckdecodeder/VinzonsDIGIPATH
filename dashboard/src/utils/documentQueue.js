@@ -27,13 +27,15 @@ export function getDocumentNextAction(doc, user, transmissions = [], documentTyp
   }
   if (canTakeDocumentAction(doc, user)) {
     if (mayorDecisionPending(doc, documentTypes)) return getMayorRequirement(doc, documentTypes) === 'approval' ? 'Approve document' : 'Mark as signed';
+    if (doc.requiredDestinationOfficeId && !doc.destinationReceiptConfirmed) return 'Send document';
+    if (!doc.requiredDestinationOfficeId) return user.role === 'Admin' ? 'Review historical receipt' : 'Record an action';
+    if (doc.mayorRequirement) return !(doc.sendQueue || []).some(Boolean) ? 'Complete processing' : 'Send document';
     if (['Received', 'For Signing'].includes(status)) return 'Sign or acknowledge';
     if (['For Filing', 'Signed'].includes(status)) return 'Acknowledge document';
-    return 'Record an action';
+    return 'Complete processing';
   }
   if ((doc.intakeStatus || 'Approved') !== 'Approved' || !['Received', 'For Signing', 'For Filing', 'Signed', 'Acknowledged'].includes(status)
     || transmissions.some(t => t.documentId === doc.id && !t.receivedBy) || (doc.sendHistory || []).some(event => event.active)) return '';
-  if (['Admin', 'Mayor'].includes(user.role)) return 'Send document';
   if (mayorDecisionPending(doc, documentTypes)) return '';
   if (user.role === 'Office' && !['Signed', 'Acknowledged'].includes(status)) return 'Send document';
   if (!destinationReceiptPending(doc) && !(doc.sendQueue || []).some(Boolean)) return 'Complete processing';
