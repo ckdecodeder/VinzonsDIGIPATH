@@ -464,7 +464,6 @@ const collectionLoader = createCollectionLoader({
   documentTypes: () => documentTypeService.getAll(),
   deviceEvents: () => ['Admin', 'Mayor', 'Receptionist'].includes(getCurrentUser()?.role) ? deviceEventService.getAll() : [],
   notifications: () => notificationService.getAll(),
-  senderNotifications: () => senderNotificationService.getAll(),
 }, { stableKeys: ['offices', 'documentTypes', 'users'] });
 
 export const appDataService = {

@@ -230,7 +230,7 @@ const ReceptionistDashboard = ({
           originOfficeId: currentUser?.officeId || 'OFF-001',
           currentOfficeId: currentUser?.officeId || '',
           senderEmail: '',
-          senderNotificationChannels: receiveForm.senderContact ? ['sms'] : [],
+          senderNotificationChannels: receiveForm.notifySender && (receiveForm.senderContact || '').trim() ? ['sms'] : [],
           scannedFiles: newFiles,
           scannedImageUrl: newFiles[0]?.dataUrl || '',
           intakeStatus: 'Approved',

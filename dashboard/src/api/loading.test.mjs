@@ -115,6 +115,8 @@ test('switching session discards the previous user results and device-only loads
   await loader.load(['device']);
   assert.equal(documents, 1);
   assert.equal(sectionsForPage('dashboard', 'Admin').includes('logs'), false);
+  assert.equal(sectionsForPage('documents', 'Admin').includes('senderNotifications'), false);
+  assert.equal(sectionsForPage('add-document', 'Receptionist').includes('senderNotifications'), false);
 });
 test('continuous invalidation ends in a bounded section error rather than an endless loader', async () => {
   let calls = 0; let state;

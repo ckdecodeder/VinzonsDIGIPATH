@@ -571,10 +571,6 @@ const ArchiveList = ({
                         <span>Contact</span>
                         <strong>{doc?.senderContact || "-"}</strong>
                       </div>
-                      <div className="detail-pair">
-                        <span>Email</span>
-                        <strong>{doc?.senderEmail || "-"}</strong>
-                      </div>
                     </div>
 
                     <div className="document-detail-section">

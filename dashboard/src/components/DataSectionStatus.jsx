@@ -1,7 +1,7 @@
 import LoadingSkeleton from './LoadingSkeleton';
 import React from 'react';
 
-const names = { documentTypes: 'Document types', deviceEvents: 'Device events', senderNotifications: 'Sender notifications' };
+const names = { documentTypes: 'Document types', deviceEvents: 'Device events' };
 export default function DataSectionStatus({ keysToShow, states, onRetry }) {
   const pending = keysToShow.filter((key) => states[key]?.status !== 'ready');
   if (!pending.length) return null;

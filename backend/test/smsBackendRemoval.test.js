@@ -45,7 +45,7 @@ test('model initialization preserves document preferences and never revives the 
   const sequelize = {
     define(name, attributes, options) {
       defined.push({ name, attributes, tableName: options.tableName });
-      return { tableName: options.tableName, addHook() {} };
+      return { tableName: options.tableName, addHook() {}, beforeSave() {}, beforeBulkCreate() {} };
     },
     async query(sql) { queries.push(sql); },
     async sync() { syncCalls++; },

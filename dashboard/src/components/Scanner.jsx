@@ -527,18 +527,6 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
     return true;
   };
 
-  const toggleSenderChannel = (channel) => {
-    setFormData(prev => {
-      const channels = prev.senderNotificationChannels || [];
-      return {
-        ...prev,
-        senderNotificationChannels: channels.includes(channel)
-          ? channels.filter(item => item !== channel)
-          : [...channels, channel],
-      };
-    });
-  };
-
   const isPhysicalSource = true;
   const selectedPaperGuide = paperGuides.find(item => item.id === paperGuideId) || paperGuides[0];
   const paperGuideLayout = getPaperGuideLayout(selectedPaperGuide);
@@ -1581,7 +1569,7 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
           senderEmail: '',
           notifySender: formData.notifySender,
           senderNotificationConsent: formData.senderNotificationConsent,
-          senderNotificationChannels: formData.senderContact ? ['sms'] : [],
+          senderNotificationChannels: formData.notifySender && (formData.senderContact || '').trim() ? ['sms'] : [],
           remarks: formData.remarks,
           scannedText: extractedText,
           scannedFiles: filesToSave,
@@ -1641,7 +1629,7 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
         senderEmail: '',
         notifySender: formData.notifySender,
         senderNotificationConsent: formData.senderNotificationConsent,
-        senderNotificationChannels: formData.senderContact ? ['sms'] : [],
+        senderNotificationChannels: formData.notifySender && (formData.senderContact || '').trim() ? ['sms'] : [],
         remarks: formData.remarks,
         scannedText: extractedText,
         scannedImageUrl: combinedPdf.dataUrl,
@@ -1744,7 +1732,7 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
       senderEmail: '',
       notifySender: true,
       senderNotificationConsent: true,
-      senderNotificationChannels: ['sms', 'email'],
+      senderNotificationChannels: ['sms'],
       remarks: '',
     });
     setFormErrors({});

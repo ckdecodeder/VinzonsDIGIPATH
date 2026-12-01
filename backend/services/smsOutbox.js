@@ -92,32 +92,36 @@ const createSmsOutboxService = ({ DocumentModel, SmsNotificationModel, config = 
         nextPollAt: new Date(now().getTime() + 60000) });
     } catch {
       // Reading status cannot establish failure to send. Keep the last confirmed state.
-      await SmsNotificationModel.update({ nextPollAt: new Date(now().getTime() + 60000),
+      const [affected] = await SmsNotificationModel.update({ nextPollAt: new Date(now().getTime() + 60000),
         errorMessage: 'Provider status is temporarily unavailable. No SMS was resubmitted.' }, {
         where: { id: notification.id, requestId: notification.requestId, status: notification.status },
       });
+      if (affected > 0) changed();
     }
   };
   const pollTick = async () => {
     if (pollingBusy || !config().ready) return;
     pollingBusy = true;
     try {
-      await SmsNotificationModel.update({ status: 'Expired', retryable: false }, {
+      const [expired] = await SmsNotificationModel.update({ status: 'Expired', retryable: false }, {
         where: { expiresAt: { [Op.lte]: now() }, status: { [Op.in]: ['Queued', 'Paused'] } },
       });
-      await SmsNotificationModel.update({ status: 'Unknown', retryable: false,
+      const [interrupted] = await SmsNotificationModel.update({ status: 'Unknown', retryable: false,
         errorMessage: 'An interrupted send needs provider reconciliation. Resending is blocked.' }, {
         where: { status: 'Sending', lastAttemptAt: { [Op.lte]: new Date(now().getTime() - 60000) } },
       });
+      let updated = expired + interrupted;
       const polling = await SmsNotificationModel.findAll({ where: {
         status: { [Op.in]: ['Accepted', 'Sent', 'Unknown'] }, nextPollAt: { [Op.lte]: now() },
       }, order: [['nextPollAt', 'ASC']], limit: 3 });
       for (const row of polling) {
         const item = plain(row);
         if (item.expiresAt <= now()) {
-          await SmsNotificationModel.update({ nextPollAt: null, errorMessage: item.status === 'Sent' ? '' : 'Delivery remains unconfirmed after the tracking window. Resending is blocked.' }, { where: { id: item.id, requestId: item.requestId } });
+          const [affected] = await SmsNotificationModel.update({ nextPollAt: null, errorMessage: item.status === 'Sent' ? '' : 'Delivery remains unconfirmed after the tracking window. Resending is blocked.' }, { where: { id: item.id, requestId: item.requestId } });
+          updated += affected;
         } else await reconcile(item);
       }
+      if (updated > 0) changed();
     } finally { pollingBusy = false; }
   };
   const dispatchTick = async () => {
@@ -149,7 +153,9 @@ const serializeSms = row => {
     channel: 'sms', provider: 'httpsms', eventType: item.eventType, recipient: item.recipient,
     subject: item.subject, message: item.message, status: item.status, errorMessage: item.errorMessage || '',
     createdAt: item.createdAt, sentAt: item.sentAt, deliveredAt: item.deliveredAt,
-    canRetry: ['Paused', 'Failed'].includes(item.status) && item.retryable && item.attempts < 5 && new Date(item.expiresAt) > new Date(),
+    canRetry: ['Paused', 'Failed'].includes(item.status) && item.retryable && !item.providerMessageId
+      && item.attempts < 5 && new Date(item.expiresAt) > new Date()
+      && (!item.lastAttemptAt || Date.now() - new Date(item.lastAttemptAt).getTime() >= 60000),
     metadata: { deliveryAttempts: item.attempts } };
 };
 module.exports = { createSmsOutboxService, serializeSms };

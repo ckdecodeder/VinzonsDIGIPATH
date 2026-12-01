@@ -51,8 +51,8 @@ export function sectionsForPage(page, role) {
   const documents = ['documents', 'transmissions', 'offices', 'documentTypes', 'users'];
   const pages = {
     dashboard: [...documents, 'archives', ...(role === 'Receptionist' ? ['device'] : [])],
-    documents: [...documents, 'senderNotifications'],
-    'add-document': [...documents, 'senderNotifications'],
+    documents: [...documents],
+    'add-document': [...documents],
     archives: [...documents, 'archives'],
     reports: [...documents, 'archives', 'logs'],
     logs: ['users'],

@@ -131,7 +131,7 @@ function App() {
   const [documentTypes, setDocumentTypes] = useState([]);
   const [deviceEvents, setDeviceEvents] = useState([]);
   const [serverNotifications, setServerNotifications] = useState([]);
-  const [senderNotifications, setSenderNotifications] = useState([]);
+  const [smsRefreshVersion, setSmsRefreshVersion] = useState(0);
   const [appDialog, setAppDialog] = useState({
     open: false,
     type: 'info',
@@ -170,7 +170,7 @@ function App() {
       archives: (value) => setArchives(sortNewest(value || [], ['createdAt', 'updatedAt', 'date'])),
       device: setDevice, logs: setLogs, users: setUsers, offices: setOffices,
       documentTypes: setDocumentTypes, deviceEvents: setDeviceEvents,
-      notifications: setServerNotifications, senderNotifications: setSenderNotifications,
+      notifications: setServerNotifications,
     };
     await appDataService.load(keys, {
       onData: (key, value) => {
@@ -241,8 +241,11 @@ function App() {
 
   const clearActionToast = useCallback(() => setActionToast(null), []);
   const refreshAfterMutation = (keys = ['documents', 'transmissions', 'archives', 'logs', 'notifications', 'senderNotifications']) => {
-    appDataService.invalidate(keys);
-    keys.forEach((key) => refreshKeysRef.current.add(key));
+    if (keys.includes('senderNotifications')) setSmsRefreshVersion((value) => value + 1);
+    const collectionKeys = keys.filter((key) => key !== 'senderNotifications');
+    if (!collectionKeys.length) return;
+    appDataService.invalidate(collectionKeys);
+    collectionKeys.forEach((key) => refreshKeysRef.current.add(key));
     clearTimeout(refreshTimerRef.current);
     refreshTimerRef.current = setTimeout(() => {
       const visible = appDataService.sectionsForPage(currentPage, currentUser?.role);
@@ -308,7 +311,7 @@ function App() {
     setSectionStates({});
     setDocuments([]); setTransmissions([]); setArchives([]); setDevice(null); setLogs([]);
     setUsers([]); setOffices([]); setDocumentTypes([]); setDeviceEvents([]);
-    setServerNotifications([]); setSenderNotifications([]);
+    setServerNotifications([]); setSmsRefreshVersion(0);
     return () => { clearTimeout(refreshTimerRef.current); refreshKeysRef.current.clear(); };
   }, [currentUser?.id]);
   useEffect(() => {
@@ -328,7 +331,7 @@ function App() {
       const collections = Array.isArray(message?.collections) ? message.collections : [];
       refreshAfterMutation(collections.length ? collections.map((key) => aliases[key] || key) : pageSections);
     });
-    const refreshVisible = () => refreshAfterMutation(pageSections);
+    const refreshVisible = () => refreshAfterMutation([...pageSections, 'senderNotifications']);
     const offReconnect = realtimeClient.on('connection:open', refreshVisible);
     window.addEventListener('dp_connection_recovered', refreshVisible);
 
@@ -656,9 +659,9 @@ function App() {
   };
 
   const handleResendSenderNotification = async (notificationId) => {
-    const saved = await runMutation(() => senderNotificationService.resend(notificationId));
+    const saved = await runMutation(() => senderNotificationService.resend(notificationId), { inlineError: true });
     showActionToast('saved', 'SMS queued for delivery');
-    refreshAfterMutation();
+    refreshAfterMutation(['senderNotifications']);
     return saved;
   };
 
@@ -1080,7 +1083,7 @@ function App() {
                 offices={offices}
                 users={users}
                 documentTypes={documentTypes}
-                senderNotifications={senderNotifications}
+                smsRefreshVersion={smsRefreshVersion}
                 currentUser={currentUser}
                 currentRole={currentRole}
                 onAdd={handleAddDocument}
@@ -1203,7 +1206,7 @@ function App() {
                 offices={offices}
                 users={users}
                 documentTypes={documentTypes}
-                senderNotifications={senderNotifications}
+                smsRefreshVersion={smsRefreshVersion}
                 currentUser={currentUser}
                 currentRole={currentRole}
                 onAdd={handleAddDocument}
@@ -1291,7 +1294,7 @@ function App() {
                 offices={offices}
                 users={users}
                 documentTypes={documentTypes}
-                senderNotifications={senderNotifications}
+                smsRefreshVersion={smsRefreshVersion}
                 currentUser={currentUser}
                 currentRole={currentRole}
                 onAdd={handleAddDocument}
@@ -1364,7 +1367,7 @@ function App() {
                 offices={offices}
                 users={users}
                 documentTypes={documentTypes}
-                senderNotifications={senderNotifications}
+                smsRefreshVersion={smsRefreshVersion}
                 currentUser={currentUser}
                 currentRole={currentRole}
                 onAdd={handleAddDocument}

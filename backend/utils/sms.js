@@ -38,12 +38,15 @@ const labels = {
   document_for_filing: 'Your document was marked for filing.',
   document_signed: 'Your document was signed.',
   document_acknowledged: 'Your document was acknowledged.',
+  complete_document: 'Your document processing is complete.',
   returned_to_sender: 'Your document was returned. Please contact Reception.',
   document_archived: 'Your document was completed and archived.',
 };
 const aliases = { document_sent: 'document_routed', sign_document: 'document_signed',
-  acknowledge_document: 'document_acknowledged', ready_for_signing: 'document_for_signing',
-  ready_for_signature: 'document_for_signing', ready_for_filing: 'document_for_filing', hardware_scan: 'document_scanned' };
+  approve_document: 'document_approved', acknowledge_document: 'document_acknowledged',
+  document_received_local: 'transmission_received', ready_for_signing: 'document_for_signing',
+  ready_for_signature: 'document_for_signing', ready_for_filing: 'document_for_filing',
+  hardware_scan: 'document_scanned', scanner_intake: 'document_scanned' };
 const buildSmsContent = (doc, eventType) => {
   // Fixed ASCII templates omit private subject/remarks/names/URLs and fit one SMS.
   const tracking = String(doc.trackingNumber || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 60);

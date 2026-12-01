@@ -7,7 +7,7 @@ const { createRequire } = require('node:module');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const { Sequelize } = require('sequelize');
-const { createSmsOutboxService } = require('../services/smsOutbox');
+const { createSmsOutboxService, serializeSms } = require('../services/smsOutbox');
 const { SmsProviderError } = require('../services/httpSms');
 const databaseUrl = process.env.WORKFLOW_TEST_DATABASE_URL;
 const integration = (name, fn) => test(name, { skip: !databaseUrl }, fn);
@@ -28,6 +28,10 @@ before(async () => {
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), context, { filename });
   models = context.module.exports; raw = models._sequelizeModels;
   await db.sync();
+  await raw.OfficeModel.bulkCreate([
+    { id: 'SOURCE', name: 'Source Office' },
+    { id: 'OTHER', name: 'Other Office' },
+  ]);
   service = createSmsOutboxService({ ...raw, config: () => cfg, now: () => clock, spacingMs: 0,
     provider: {
       async send() {
@@ -250,4 +254,41 @@ integration('SMS: expired rows cannot send, and document deletion removes only i
   const doc = await fixture(), sms = await smsFor(doc); await sms.update({ expiresAt: new Date(clock.getTime() - 1) });
   assert.equal(await service.dispatch(sms.id), false); assert.equal(calls, 0);
   await doc.destroy(); assert.equal(await raw.SmsNotificationModel.count(), 0);
+});
+integration('SMS: scanner intake and Figure 5 milestones queue fixed-template texts while internal returns stay silent', async () => {
+  const doc = await fixture({ senderContact: '', senderNotificationChannels: [] });
+  assert.equal(await raw.SmsNotificationModel.count({ where: { documentId: doc.id } }), 0);
+  const timeline = [];
+  const push = (id, action) => { timeline.push({ id, action, userId: 'TEST' }); return [...timeline]; };
+  await db.transaction(transaction => doc.update({
+    senderContact: '09180000000', senderNotificationChannels: ['sms'], timeline: push('E1', 'scanner_intake'),
+  }, { transaction }));
+  await db.transaction(transaction => doc.update({ timeline: push('E2', 'approve_document') }, { transaction }));
+  await db.transaction(transaction => doc.update({ timeline: push('E3', 'document_received_local') }, { transaction }));
+  await db.transaction(transaction => doc.update({ timeline: push('E4', 'complete_document') }, { transaction }));
+  await db.transaction(transaction => doc.update({ timeline: push('E5', 'return_sent') }, { transaction }));
+  await db.transaction(transaction => doc.update({ timeline: push('E6', 'return_received') }, { transaction }));
+  const rows = await raw.SmsNotificationModel.findAll({ where: { documentId: doc.id }, order: [['sequence', 'ASC']] });
+  assert.deepEqual(rows.map(item => item.eventType), [
+    'document_scanned', 'document_approved', 'transmission_received', 'complete_document',
+  ]);
+  assert.ok(rows.every(item => item.message.length <= 160 && !/PRIVATE/.test(item.message)));
+});
+integration('SMS: serializeSms hides retry during cooldown or with providerMessageId, and pollTick notifies on expiry', async () => {
+  const baseRow = {
+    id: 'SMS-1', documentId: 'DOC-1', trackingNumber: 'TRK-1', eventType: 'document_received',
+    recipient: '+639180000000', subject: 'Registered', message: 'DigiPath TRK-1: Registered.',
+    status: 'Failed', retryable: true, attempts: 1, providerMessageId: null,
+    createdAt: new Date(), expiresAt: new Date(Date.now() + 600000), lastAttemptAt: new Date(),
+  };
+  assert.equal(serializeSms(baseRow).canRetry, false);
+  assert.equal(serializeSms({ ...baseRow, lastAttemptAt: new Date(Date.now() - 61000) }).canRetry, true);
+  assert.equal(serializeSms({ ...baseRow, lastAttemptAt: new Date(Date.now() - 61000), providerMessageId: randomUUID() }).canRetry, false);
+  const notified = [];
+  const notifier = createSmsOutboxService({ ...raw, config: () => cfg, now: () => clock, spacingMs: 0, notify: keys => notified.push(keys) });
+  const doc = await fixture(), sms = await smsFor(doc);
+  await sms.update({ expiresAt: new Date(clock.getTime() - 1) });
+  await notifier.pollTick();
+  assert.equal((await sms.reload()).status, 'Expired');
+  assert.deepEqual(notified, [['senderNotifications']]);
 });
