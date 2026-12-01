@@ -4,6 +4,9 @@ const MAYORS_OFFICE_NAME = "Mayor's Office";
 const isMayorsOffice = (office) =>
   office?.name === MAYORS_OFFICE_NAME || office?.id === MAYORS_OFFICE_ID;
 
+const findMayorsOfficeId = (offices = []) =>
+  (offices || []).find(isMayorsOffice)?.id || MAYORS_OFFICE_ID;
+
 const roleSlotTaken = (users, role, officeId, excludeUserId = null) =>
   users.some(
     (user) =>
@@ -98,8 +101,10 @@ const validateRoleAssignment = ({
 };
 
 module.exports = {
+  MAYORS_OFFICE_ID,
   MAYORS_OFFICE_NAME,
   isMayorsOffice,
+  findMayorsOfficeId,
   roleSlotTaken,
   hasMayorAssigned,
   getAvailableRoles,

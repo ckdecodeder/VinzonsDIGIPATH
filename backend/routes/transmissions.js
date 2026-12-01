@@ -14,6 +14,7 @@ const {
   isApprovalRole,
 } = require('../utils/helpers');
 const { resolveMayorRequirement } = require('../utils/documentRouting');
+const { findMayorsOfficeId } = require('../utils/userRoles');
 const { assertCurrentCustody } = require('../utils/workflowGuard');
 const { sendHandoffs, receiveHandoff, cancelHandoff } = require('../utils/documentHandoffs');
 const { broadcastDataInvalidate } = require('../utils/realtime');
@@ -44,12 +45,6 @@ const getOfficeLabel = async (officeId) => {
   const { Office } = require('../models');
   const office = await Office.findOne({ id: officeId }).lean();
   return office?.name || officeId || 'Unknown office';
-};
-
-const findMayorsOfficeId = async () => {
-  const offices = await Office.find({}).lean();
-  const mayorOffice = (offices || []).find((office) => /mayor/i.test(office.name || ''));
-  return mayorOffice?.id || 'OFF-001';
 };
 
 router.use(protect);
@@ -88,8 +83,8 @@ router.post('/', allRoles, asyncHandler(async (req, res) => {
     return res.status(400).json({ message: 'A return must be created by the rejection action.' });
   }
   const requiresMayorApproval = (await resolveMayorRequirement(doc, id => DocumentType.findOne({ id }).lean())) !== 'direct';
-  const mayorsOfficeId = await findMayorsOfficeId();
   const offices = await Office.find({}).lean();
+  const mayorsOfficeId = findMayorsOfficeId(offices);
   const knownOfficeIds = new Set((offices || []).map((office) => office.id));
   const invalidOfficeIds = toOfficeIds.filter((id) => !knownOfficeIds.has(id));
   if (invalidOfficeIds.length) {
@@ -135,6 +130,9 @@ router.put('/:id', allRoles, asyncHandler(async (req, res) => {
   const existingTrans = await Transmission.findOne({ id: req.params.id, ...getScopedTransmissionQuery(req, { forUpdate: true }) });
   if (!existingTrans) return res.status(404).json({ message: 'Transmission not found' });
 
+  if (req.body.confirmReceipt === false && !req.body.receivedBy) {
+    return res.status(400).json({ message: 'Confirm receipt before receiving this document' });
+  }
   const isReceiveAction = Boolean(req.body.receivedBy) || req.body.confirmReceipt === true;
   let trans;
   if (isReceiveAction) {
@@ -164,6 +162,13 @@ router.put('/:id', allRoles, asyncHandler(async (req, res) => {
     }));
   } else {
     if (!isApprovalRole(req)) return res.status(403).json({ message: 'Only approval users can edit transmission records directly' });
+    if (existingTrans.receivedBy) {
+      return res.status(409).json({ message: 'A received delivery is part of the permanent receipt history.' });
+    }
+    const linkedDoc = await Document.findOne({ id: existingTrans.documentId }).select('status').lean();
+    if (linkedDoc?.status === 'Archived') {
+      return res.status(409).json({ message: 'Archived documents cannot be modified.' });
+    }
     if (req.body.transmissionType !== undefined
       && (existingTrans.transmissionType === 'Return' || req.body.transmissionType === 'Return')) {
       throw createHttpError('Return delivery type is recorded by the document workflow.', 409);
@@ -181,9 +186,11 @@ router.put('/:id', allRoles, asyncHandler(async (req, res) => {
   res.json(trans);
 }));
 
-router.delete('/:id', approvalRoles, asyncHandler(async (req, res) => {
+router.delete('/:id', allRoles, asyncHandler(async (req, res) => {
   const trans = await cancelHandoff({
     transmissionId: req.params.id,
+    actorOfficeId: getUserOfficeId(req),
+    isApproval: isApprovalRole(req),
     eventFor: (item) => createTimelineEvent(req, 'transmission_cancelled', 'Transmission cancelled',
       'Delivery to this office was cancelled; other office deliveries are retained', item.fromOfficeId, item.id),
   });

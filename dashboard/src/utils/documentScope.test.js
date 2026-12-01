@@ -108,3 +108,34 @@ test('Receptionist at a receiving office retains Incoming visibility after forwa
   assert.equal(isDocumentVisibleToUser(receivedAtC, receptionistB), true);
   assert.equal(isDocumentVisibleToUser(receivedAtC, receptionistD), false);
 });
+
+test('Receptionist retains visibility of an Outgoing document they forwarded without seeing other staff Outgoing sends', () => {
+  const sendAt = '2026-12-02T01:00:00.000Z';
+  const receptionistB = { id: 'USR-REC-B', role: 'Receptionist', officeId: 'OFFICE-B' };
+  const otherReceptionistB = { id: 'USR-REC-B2', role: 'Receptionist', officeId: 'OFFICE-B' };
+  const receivedOutgoing = {
+    id: 'DOC-OUT',
+    documentDirection: 'Outgoing',
+    originOfficeId: 'OFFICE-A',
+    currentOfficeId: 'OFFICE-B',
+    status: 'Received',
+    sendHistory: [{ fromOfficeId: 'OFFICE-A', toOfficeId: 'OFFICE-B', recipientOfficeId: 'OFFICE-B', sentBy: 'USR-OFF-A', active: false }],
+  };
+  const onward = buildSendTransition({ document: receivedOutgoing, toOfficeIds: ['OFFICE-C'], sentBy: receptionistB.id, sentAt: sendAt });
+  const inTransitToC = { ...receivedOutgoing, ...onward.documentUpdates };
+  assert.equal(isDocumentVisibleToUser(inTransitToC, receptionistB), true);
+  assert.equal(isDocumentVisibleToUser(inTransitToC, otherReceptionistB), false);
+
+  const receivedAtC = {
+    ...inTransitToC,
+    ...buildReceiveTransition({
+      document: inTransitToC,
+      transmissionId: onward.transmission.id,
+      toOfficeId: 'OFFICE-C',
+      receivedBy: 'RECEIVER-C',
+      receivedAt: sendAt,
+    }),
+  };
+  assert.equal(isDocumentVisibleToUser(receivedAtC, receptionistB), true);
+  assert.equal(isDocumentVisibleToUser(receivedAtC, otherReceptionistB), false);
+});

@@ -37,6 +37,68 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-12-02] — Batch 1: Fix Figure 5 workflow compliance blockers (backend + dashboard)
+
+- **Type / state:** FIX / LOCAL on `main` based on `5da7dea` (uncommitted local checkout).
+- **Author / time:** Antigravity; 2026-12-02 01:55 Asia/Manila
+- **Request / reason:** User authorized implementing Batch 1 (Figure 5 100% compliance blockers #2, #3, #4, #5, #6, #10, #15) in Ponytail mode with modern-web-guidance.
+- **Branch / revision:** `main` based on `5da7dea`.
+- **Changes / files:**
+  - **Backend Figure 5 fixes:**
+    - `backend/routes/devices.js`: prioritized `command.payload.officeId` over `req.body.officeId` in `saveDeviceCapture` and pinned `payload.officeId = getUserOfficeId(req)` on non-Admin `SCAN` commands so non-`OFF-001` Receptionists can register Pi captures; guarded `rfid_detected` timeline appends against `Archived` documents.
+    - `backend/services/devicePresence.js`: guarded `rfid_detected` timeline appends against `Archived` documents.
+    - `backend/utils/documentHandoffs.js` & `backend/routes/transmissions.js`: blocked routing unregistered `Pending Review` hardware scans (even to Mayor's Office) and `Returned to Sender` records; allowed the sending office (`fromOfficeId`) as well as Admin/Mayor to cancel unreceived non-`Return` deliveries (`DELETE /api/transmissions/:id`); rejected `confirmReceipt: false` with `400` and blocked direct edits on received transmissions or `Archived` documents (`409`); replaced local `/mayor/i` lookup with shared `findMayorsOfficeId`.
+    - `backend/utils/documentScope.js`: added `{ 'sendHistory.sentBy': req.user.id }` to Receptionist `Outgoing` visibility so forwarding an `Outgoing` document retains visibility for recovery and `"Route acknowledged"` alerts without exposing other staff's Outgoing sends.
+    - `backend/routes/documentTypes.js`: excluded `Pending Review` scans from `mayorRequirement` backfill on document-type edits.
+    - `backend/routes/documents.js`: switched to shared `findMayorsOfficeId`; checked `!timeline.some(scanner_intake)` instead of `!mayorRequirement` on `POST /:id/verify`; validated changed `documentTypeId` exists in `PUT /:id`; reworded sign/acknowledge office notification from `"Document finished"` to `"Document signed"` / `"Document acknowledged"`; allowed Receptionists to discard only their own office's unregistered `Pending Review` hardware scans via `DELETE /:id`.
+    - `backend/utils/userRoles.js`: exported shared `findMayorsOfficeId(offices)` using `isMayorsOffice`.
+    - `backend/utils/listing.js`: added `isUnregisteredHardwareScan` computed boolean to `documentSummaryAttributes`.
+  - **Dashboard Figure 5 fixes:**
+    - `dashboard/src/pages/ArchiveList.jsx`: enabled **Archive Document** button for both `Admin` and `Mayor` (`['admin', 'mayor'].includes(currentRole)`) and passed `documentTypes` to `canArchiveDocument`.
+    - `dashboard/src/App.jsx` & `dashboard/src/pages/DocumentList.jsx`: added `handleDeleteTransmission` confirmation flow (reusing `confirmUser` with safe-action autofocus) and per-delivery **Cancel delivery** buttons (disambiguated `aria-label` + decorative icon `aria-hidden="true"`) in Office Deliveries; immediately refreshed `detailDoc` after transmission receipt confirmation; hid `"Acknowledge"` while `destinationReceiptPending(doc)` is true; used `isUnregisteredHardwareScan` for `"Approve intake"` guard; switched to shared `findMayorsOfficeId`.
+    - `dashboard/src/pages/ReceptionistDashboard.jsx` & `dashboard/src/components/Scanner.jsx`: switched to shared `findMayorsOfficeId`.
+    - `dashboard/src/utils/documentScope.js`, `documentQueue.js`, `documentActionRules.js`, `userRoles.js`: preserved Receptionist `Outgoing` forward visibility (`event.sentBy === currentUser.id`); kept `'Signed'`/`'Acknowledged'` in Receptionist Pending queue; prioritized `'Complete processing'` over `'Send document'` for Receiving `Office` users; excluded unregistered hardware scans from `'Review intake'` and allowed Receptionist discard; exported shared `findMayorsOfficeId`.
+  - **Regression tests:** `backend/test/documentScope.test.js`, `backend/test/documentRouting.test.js`, `dashboard/src/utils/documentScope.test.js`, `dashboard/src/utils/documentQueue.test.js`, `dashboard/src/utils/recordWorkflow.test.js`.
+- **Data / configuration impact:** None (no schema migrations, `.env` changes, or live DB mutations).
+- **Backup / recovery evidence:** Local checkout only; no live DB or Pi deployment changes.
+- **Validation:**
+  - Backend non-DB unit tests (`node --test` on 12 unit test files): **64/64 passed** (`1.22s`).
+  - Dashboard tests (`npm --prefix dashboard test`): **150/150 passed** (`5.48s`).
+  - Dashboard production build (`npm --prefix dashboard run build`): **passed** (`1.54s`).
+  - `git diff --check`: **exited 0**.
+  - Limits: PostgreSQL-backed integration tests (`backend/test/*.integration.test.js`) and live browser/Pi runtime testing were not run.
+- **Publication / deployment:** Local checkout only; no commit, push, or deployment.
+- **Rollback:** Revert the listed backend and dashboard files on `main`.
+- **Outstanding / next action:** Ready for Batch 2 (Critical Security & Crash Fixes: #1, #7, #8, #9) or live PostgreSQL integration verification.
+
+## [2026-12-02] — Final whole-system Archify architecture scan, Ponytail audit/review, and Figure 5 workflow compliance audit
+
+- **Type / state:** AUDIT / LOCAL on `main` at `5da7dea` (read-only code audit; no application, database, configuration, Git branch, or Pi runtime changes; generated local `.archify/` architecture model and static code-analysis workbenches plus this changelog entry).
+- **Author / time:** Antigravity; 2026-12-02 01:19 Asia/Manila
+- **Request / reason:** User requested a final architecture-backed whole-system audit combining `/archify`, `/ponytail-audit`, `/ponytail-review`, and a 100% compliance check against Figure 5 ("Proposed Document Sending and Receiving Process").
+- **Branch / revision:** `main` at `5da7dea89ceb4e4f275fccc0783bbf8f9da91251` (1 commit ahead of `origin/main`; working tree was clean prior to audit artifact generation).
+- **Changes / files:**
+  - Updated `CHANGELOG.md` with this audit entry.
+  - Generated untracked Archify architecture & static analysis artifacts under `.archify/`:
+    - `.archify/architecture-vinzons-digipath-20261202-003700/candidate.json` & `vinzons-digipath-architecture.html` (source-backed Architecture model pinned to `5da7dea`, 26 verified repository references; automated checks passed, not perceptually screenshot-reviewed).
+    - `.archify/code-analysis-aligned-20261202-003700/analysis/repo.analysis.html` (IR-aligned full-repo JS/TS scan: 172 files analyzed, 0 errors, 51 warnings, 49 info; 20 Python files noted).
+    - `.archify/code-analysis-backend-20261202-003700/analysis/repo.analysis.html` (68 backend files: 1 error — 5-module cycle `middleware -> models -> utils -> ws -> middleware`, 25 warnings, 23 info).
+    - `.archify/code-analysis-dashboard-20261202-003700/analysis/repo.analysis.html` (87 dashboard files: 0 errors, 28 warnings, 30 info; hotspots `Scanner.jsx` 2,411 lines / CC 235 and `DocumentList.jsx` 1,833 lines / CC 200).
+    - `.archify/code-analysis-py-20261202-003700/analysis/repo.analysis.html` (5 `VinzonsDIGIPATH-Pi` Python files: 0 errors, 5 warnings, 21 info; hotspot `pi_ws_scanner.py` 4,630 lines / `stream_producer_worker` CC 39).
+- **Data / configuration impact:** None (read-only audit; `.env` secrets not read or logged; no DB or Pi modifications).
+- **Backup / recovery evidence:** Not applicable (no application code, database, or configuration changed).
+- **Validation:**
+  - `npm --prefix dashboard test`: **148/148 passed** (`5.53s`).
+  - `npm --prefix dashboard run build`: **passed** (`2.09s`, output in ignored `dashboard/dist/`).
+  - `python -B -m unittest -v VinzonsDIGIPATH-Pi\test_pi_scanner.py`: **14/14 passed** (`3.40s`).
+  - Backend non-DB unit tests (`node --test` on 12 unit test files): **61/61 passed** (`1.22s`).
+  - `node --test scripts/start-all.test.js scripts/sync-pi-package.test.js`: 6/8 passed; 2 failed due to Windows sandbox restrictions (`127.0.0.1` loopback bind and MSYS2 Git Bash `NtCreateDirectoryObject`), not verified outside sandbox.
+  - All critical and moderate findings from 4 parallel subsystem audits were directly cross-verified against source (1 false positive — `removeOrphanedAttachments` pre-commit file deletion — was rejected after confirming `backend/utils/attachments.js:L271-291` retains files intentionally).
+  - Limits: PostgreSQL-backed backend integration tests (`*.integration.test.js`), live Raspberry Pi hardware/OpenCV/GPIO runtime, and visual browser screenshot review of the Archify diagram were not run.
+- **Publication / deployment:** Local checkout only; no commit, push, or deployment.
+- **Rollback:** Delete `.archify/` and remove this changelog entry.
+- **Outstanding / next action:** System is **not yet 100% compliant** with Figure 5 and has Must-fix security, stability, and Pi deployment regressions (`5da7dea` + `66b8f00`). Await user selection of numbered findings to fix first before pushing `main` or deploying to the Pi.
+
 ## [2026-12-01] — Enable full-color A4 and colored-border auto-crop on Pi scanner
 
 - **Type / state:** FEATURE / LOCAL on `main` based on `83f951f` (uncommitted local checkout).

@@ -39,10 +39,14 @@ const getScopedDocumentQuery = (req) => {
   };
 
   if (req.user?.role === 'Receptionist') {
+    const outgoingClauses = [
+      ...getDeliveryVisibilityClauses(officeId),
+      ...(req.user?.id ? [{ 'sendHistory.sentBy': req.user.id }] : []),
+    ];
     return {
       $or: [
         { $and: [{ documentDirection: 'Incoming' }, visibilityQuery] },
-        { $and: [{ documentDirection: 'Outgoing' }, { $or: getDeliveryVisibilityClauses(officeId) }] },
+        { $and: [{ documentDirection: 'Outgoing' }, { $or: outgoingClauses }] },
       ],
     };
   }

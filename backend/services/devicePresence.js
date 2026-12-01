@@ -134,23 +134,26 @@ const recordHardwareDeviceEvent = async (req, eventType) => {
   await event.save();
 
   if (event.eventType === 'rfid_detected' && event.documentId) {
-    const detectionUpdates = {
-      ...(event.rfidTag ? { rfidTag: event.rfidTag } : {}),
-      ...(event.officeId ? { lastDetectedOfficeId: event.officeId, lastDetectedAt: event.timestamp } : {}),
-    };
+    const targetDoc = await Document.findOne({ id: event.documentId }).select('status').lean();
+    if (targetDoc && targetDoc.status !== 'Archived') {
+      const detectionUpdates = {
+        ...(event.rfidTag ? { rfidTag: event.rfidTag } : {}),
+        ...(event.officeId ? { lastDetectedOfficeId: event.officeId, lastDetectedAt: event.timestamp } : {}),
+      };
 
-    await appendDocumentTimeline(
-      event.documentId,
-      createTimelineEvent(
-        req,
-        'rfid_detected',
-        'RFID location detected',
-        `RFID tag ${event.rfidTag || 'unknown'} detected at ${event.officeId || 'scanner node'}`,
-        event.officeId,
-        event.id,
-      ),
-      detectionUpdates,
-    );
+      await appendDocumentTimeline(
+        event.documentId,
+        createTimelineEvent(
+          req,
+          'rfid_detected',
+          'RFID location detected',
+          `RFID tag ${event.rfidTag || 'unknown'} detected at ${event.officeId || 'scanner node'}`,
+          event.officeId,
+          event.id,
+        ),
+        detectionUpdates,
+      );
+    }
   }
 
   await Device.findOneAndUpdate(

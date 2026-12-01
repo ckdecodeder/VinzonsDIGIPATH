@@ -39,6 +39,11 @@ export const isDocumentVisibleToUser = (doc, currentUser, { role, sentDocumentId
     return true;
   }
 
+  if (currentUser.role === 'Receptionist' && doc.documentDirection === 'Outgoing' && currentUser.id
+    && (doc.sendHistory || []).some((event) => event.sentBy === currentUser.id)) {
+    return true;
+  }
+
   if (isOfficeDocumentSender(doc, currentUser, sentDocumentIds?.has(doc.id))) return true;
   if ((doc.sendHistory || []).some((event) => event.recipientOfficeId === officeId)) return true;
   if (getWorkflowStatus(doc) === 'In Transit') {

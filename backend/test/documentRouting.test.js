@@ -201,3 +201,98 @@ test('archiving requires explicit completion and a final copy', () => {
   assert.equal(canArchiveDocument({ status: 'Completed', completedAt: 'now' }), false);
   assert.equal(canArchiveDocument({ status: 'Signed', completedAt: 'old', scannedImageUrl: 'scan' }), false);
 });
+
+test('findMayorsOfficeId ignores Vice Mayor offices regardless of ordering', () => {
+  const { findMayorsOfficeId } = require('../utils/userRoles');
+  const offices = [
+    { id: 'OFF-011', name: 'Office of the Vice Mayor' },
+    { id: 'OFF-001', name: "Mayor's Office" },
+  ];
+  assert.equal(findMayorsOfficeId(offices), 'OFF-001');
+  assert.equal(findMayorsOfficeId([{ id: 'OFF-011', name: 'Office of the Vice Mayor' }]), 'OFF-001');
+});
+
+test('handoffs block unregistered hardware scans and Returned to Sender, and allow sending office to cancel unreceived deliveries', async () => {
+  const { createHandoffService } = require('../utils/documentHandoffs');
+  const makeRow = (data) => {
+    const state = structuredClone(data);
+    return {
+      get: () => structuredClone(state),
+      update: async (patch) => { Object.assign(state, patch); return state; },
+      destroy: async () => {},
+    };
+  };
+  const makeService = ({ doc, transmissions = [] }) => {
+    const docRow = makeRow(doc);
+    const transRows = transmissions.map(makeRow);
+    return createHandoffService({
+      DocumentModel: {
+        sequelize: { transaction: async (fn) => fn({ LOCK: { UPDATE: 'UPDATE' } }) },
+        findOne: async () => docRow,
+      },
+      TransmissionModel: {
+        findAll: async () => transRows,
+        findOne: async ({ where }) => transRows.find((r) => r.get().id === where.id) || null,
+        bulkCreate: async () => {},
+      },
+    });
+  };
+
+  const scanService = makeService({
+    doc: {
+      id: 'DOC-SCAN',
+      currentOfficeId: 'OFF-002',
+      status: 'Received',
+      intakeStatus: 'Pending Review',
+      timeline: [{ action: 'hardware_scan' }],
+      sendHistory: [],
+    },
+  });
+  await assert.rejects(
+    () => scanService.send({
+      documentId: 'DOC-SCAN', fromOfficeId: 'OFF-002', officeId: 'OFF-002',
+      toOfficeIds: ['OFF-001'], sentBy: 'USR-REC', sentAt: '2026-12-02T00:00:00.000Z',
+      requiresMayorApproval: true, mayorsOfficeId: 'OFF-001', eventFor: () => ({}),
+    }),
+    (err) => err.status === 409 && /Register the captured document/.test(err.message),
+  );
+
+  const returnedService = makeService({
+    doc: {
+      id: 'DOC-RET',
+      currentOfficeId: 'OFF-002',
+      status: 'Received',
+      intakeStatus: 'Returned to Sender',
+      timeline: [],
+      sendHistory: [],
+    },
+  });
+  await assert.rejects(
+    () => returnedService.send({
+      documentId: 'DOC-RET', fromOfficeId: 'OFF-002', officeId: 'OFF-002',
+      toOfficeIds: ['OFF-003'], sentBy: 'USR-REC', sentAt: '2026-12-02T00:00:00.000Z',
+      requiresMayorApproval: false, mayorsOfficeId: 'OFF-001', eventFor: () => ({}),
+    }),
+    /Document must be approved before routing/,
+  );
+
+  const tx = { id: 'TRN-1', documentId: 'DOC-1', fromOfficeId: 'OFF-002', toOfficeId: 'OFF-003', receivedBy: null, transmissionType: 'Internal' };
+  const cancelService = makeService({
+    doc: {
+      id: 'DOC-1',
+      currentOfficeId: 'OFF-002',
+      status: 'In Transit',
+      preTransitStatus: 'Received',
+      destinationOfficeId: 'OFF-003',
+      sendHistory: [{ id: 'TRN-1', transmissionId: 'TRN-1', deliveryGroupId: 'G1', primary: true, fromOfficeId: 'OFF-002', toOfficeId: 'OFF-003', recipientOfficeId: 'OFF-003', active: true }],
+      timeline: [],
+    },
+    transmissions: [tx],
+  });
+  await assert.rejects(
+    () => cancelService.cancel({ transmissionId: 'TRN-1', actorOfficeId: 'OFF-009', isApproval: false, eventFor: () => ({}) }),
+    (err) => err.status === 403,
+  );
+  const cancelled = await cancelService.cancel({ transmissionId: 'TRN-1', actorOfficeId: 'OFF-002', isApproval: false, eventFor: () => ({}) });
+  assert.equal(cancelled.id, 'TRN-1');
+});

@@ -69,6 +69,7 @@ router.put('/:id', adminOnly, mutation(async req => {
   const previousRequirement = typeMayorRequirement(currentType);
   if (previousRequirement !== typeMayorRequirement({ ...currentType, ...updates })) {
     const active = await Document.find({ documentTypeId: currentType.id, mayorRequirement: null,
+      intakeStatus: { $ne: 'Pending Review' },
       status: { $nin: ['Completed', 'Archived'] } }).forUpdate().lean();
     for (const doc of active) {
       const wasForSigning = ['For Signing', 'For Signature'].some(status => [doc.status, doc.preTransitStatus].includes(status));

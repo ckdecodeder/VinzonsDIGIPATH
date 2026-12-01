@@ -175,7 +175,7 @@ const saveDeviceCapture = async (req, deviceId, now) => {
     throw createHttpError('This capture is no longer active.', 409);
   }
   const device = await Device.findOne({ id: deviceId }).lean();
-  const officeId = req.body.officeId?.trim() || command?.payload?.officeId || device?.assignedTo || 'OFF-001';
+  const officeId = command?.payload?.officeId?.trim?.() || device?.assignedTo || req.body.officeId?.trim() || 'OFF-001';
   const continuationDocumentId = req.body.documentId?.trim();
   let existingDocument = null;
   if (continuationDocumentId) {
@@ -875,7 +875,10 @@ router.post('/commands', scannerCommandRoles, asyncHandler(async (req, res) => {
       return respond(403, { message: 'Receptionists can only request scan/sort/motor test/camera light commands' });
     }
 
-    const payload = req.body.payload || {};
+    const payload = { ...(req.body.payload && typeof req.body.payload === 'object' ? req.body.payload : {}) };
+    if (commandName === 'SCAN' && req.user.role !== 'Admin') {
+      payload.officeId = getUserOfficeId(req);
+    }
     if (payload.retakePage !== undefined || (payload.retake && (commandName !== 'SCAN' || !payload.documentId))) {
       return respond(400, { message: 'A retake must identify an existing scan session.' });
     }
@@ -969,7 +972,7 @@ router.post('/commands', scannerCommandRoles, asyncHandler(async (req, res) => {
       deviceId: req.body.deviceId,
       command: commandName,
       status: 'Pending',
-      payload: req.body.payload,
+      payload,
       requestedBy: req.user.id,
       createdAt: new Date().toISOString(),
     });
@@ -1008,21 +1011,24 @@ router.post('/device-events', adminOnly, asyncHandler(async (req, res) => {
   await event.save();
 
   if (event.eventType === 'rfid_detected' && event.documentId) {
-    await appendDocumentTimeline(
-      event.documentId,
-      createTimelineEvent(
-        req,
-        'rfid_detected',
-        'RFID location detected',
-        `RFID tag ${event.rfidTag || 'unknown'} detected at ${event.officeId || 'scanner node'}`,
-        event.officeId,
-        event.id,
-      ),
-      {
-        ...(event.rfidTag ? { rfidTag: event.rfidTag } : {}),
-        ...(event.officeId ? { lastDetectedOfficeId: event.officeId, lastDetectedAt: event.timestamp } : {}),
-      },
-    );
+    const targetDoc = await Document.findOne({ id: event.documentId }).select('status').lean();
+    if (targetDoc && targetDoc.status !== 'Archived') {
+      await appendDocumentTimeline(
+        event.documentId,
+        createTimelineEvent(
+          req,
+          'rfid_detected',
+          'RFID location detected',
+          `RFID tag ${event.rfidTag || 'unknown'} detected at ${event.officeId || 'scanner node'}`,
+          event.officeId,
+          event.id,
+        ),
+        {
+          ...(event.rfidTag ? { rfidTag: event.rfidTag } : {}),
+          ...(event.officeId ? { lastDetectedOfficeId: event.officeId, lastDetectedAt: event.timestamp } : {}),
+        },
+      );
+    }
   }
 
   await createLogEntry(req, 'device_event', `Device event: ${event.eventType}`, event.id);

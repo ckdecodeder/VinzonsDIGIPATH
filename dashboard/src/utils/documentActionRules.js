@@ -63,12 +63,19 @@ export const canRejectDocument = (doc, user) => (
 
 export const destinationReceiptPending = doc => !doc.requiredDestinationOfficeId || !doc.destinationReceiptConfirmed;
 
-export const canArchiveDocument = (doc, user) => (
+export const isUnregisteredHardwareScan = doc => Boolean(
+  doc?.isUnregisteredHardwareScan
+  || (doc?.intakeStatus === 'Pending Review'
+    && (doc.timeline || []).some(event => event.action === 'hardware_scan')
+    && !(doc.timeline || []).some(event => event.action === 'scanner_intake'))
+);
+
+export const canArchiveDocument = (doc, user, documentTypes = []) => (
   approvalRoles.includes(user?.role)
   && (doc?.intakeStatus || 'Approved') === 'Approved'
   && !destinationReceiptPending(doc)
   && !localReceiptPending(doc)
-  && (!doc.mayorRequirement || !mayorDecisionPending(doc))
+  && ((!doc.mayorRequirement && !documentTypes.length) || !mayorDecisionPending(doc, documentTypes))
   && doc.status === 'Completed' && Boolean(doc.completedAt) && Boolean(doc.attachmentCount || doc.scannedImageUrl || doc.scannedFiles?.some(file => file?.url || file?.dataUrl))
   && !(doc?.sendHistory || []).some((event) => event.active)
   && !(doc?.sendQueue || []).some(Boolean)
@@ -105,7 +112,8 @@ export const canReturnToSender = (doc, user, transmissions = []) => Boolean(
 
 export const canDeleteDocument = (doc, user, transmissions = []) => Boolean(
   doc
-  && user?.role === 'Admin'
+  && (user?.role === 'Admin'
+    || (user?.role === 'Receptionist' && isUnregisteredHardwareScan(doc) && Boolean(user.officeId) && doc.currentOfficeId === user.officeId))
   && !['Archived', 'Completed'].includes(statusOf(doc))
   && !doc.localReceiptConfirmed
   && !doc.destinationReceiptConfirmed

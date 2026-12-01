@@ -28,6 +28,7 @@ import { validateRequiredFields, clearFieldError } from '../utils/formValidation
 import { validateSmsContact } from '../utils/smsValidation';
 import { manilaDate, matchesReceptionQueue } from '../utils/documentQueue';
 import { canReturnToSender, localReceiptPending } from '../utils/documentActionRules';
+import { findMayorsOfficeId } from '../utils/userRoles';
 
 const ReceptionistDashboard = ({
   dataStates = {},
@@ -52,7 +53,7 @@ const ReceptionistDashboard = ({
   const receiveSubmitGate = useRef(null);
   if (!receiveSubmitGate.current) receiveSubmitGate.current = createSubmissionGate(setIsSubmitting);
 
-  const mayorsOfficeId = offices.find(o => o.name.toLowerCase().includes('mayor'))?.id || 'OFF-001';
+  const mayorsOfficeId = findMayorsOfficeId(offices);
 
   const getEmptyReceiveForm = () => ({
     subject: '',

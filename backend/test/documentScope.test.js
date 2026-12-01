@@ -49,3 +49,11 @@ test('completed outbound transmissions are visible for Office tracking only', ()
   assert.deepEqual(getScopedTransmissionQuery(receptionist), pendingScope);
   assert.deepEqual(getScopedTransmissionQuery({ user: { role: 'Office' } }), { id: '__no_office__' });
 });
+
+test('receptionist with user id retains visibility of outgoing documents they forwarded', () => {
+  const query = getScopedDocumentQuery({ user: { id: 'USR-REC-2', role: 'Receptionist', officeId: 'OFF-002' } });
+  const outgoingClauses = query.$or[1].$and[1].$or;
+
+  assert(outgoingClauses.some((clause) => clause['sendHistory.sentBy'] === 'USR-REC-2'));
+  assert(!outgoingClauses.some((clause) => clause['sendHistory.fromOfficeId'] === 'OFF-002'));
+});

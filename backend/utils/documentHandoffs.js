@@ -44,7 +44,13 @@ const createHandoffService = ({ DocumentModel, TransmissionModel }) => {
     if (!returning && !canSendDocument({ requiresMayorApproval: requiresDecision, mayorApprovalCleared: doc.mayorApprovalCleared }) && !mayorOnly) {
       throw createHttpError('Mayor approval must be recorded before routing this document onward');
     }
-    if (!returning && (doc.intakeStatus === 'Rejected' || (doc.intakeStatus === 'Pending Review' && !mayorOnly))) {
+    const unregisteredScan = doc.intakeStatus === 'Pending Review'
+      && (doc.timeline || []).some((event) => event.action === 'hardware_scan')
+      && !(doc.timeline || []).some((event) => event.action === 'scanner_intake');
+    if (!returning && unregisteredScan) {
+      throw createHttpError('Register the captured document before routing it.', 409);
+    }
+    if (!returning && (['Rejected', 'Returned to Sender'].includes(doc.intakeStatus) || (doc.intakeStatus === 'Pending Review' && !mayorOnly))) {
       throw createHttpError('Document must be approved before routing');
     }
     const goingForMayorReview = mayorOnly && (doc.intakeStatus === 'Pending Review' || (requiresDecision && !doc.mayorApprovalCleared));
@@ -102,7 +108,7 @@ const createHandoffService = ({ DocumentModel, TransmissionModel }) => {
     });
   };
 
-  const cancel = async ({ transmissionId, eventFor }) => {
+  const cancel = async ({ transmissionId, eventFor, actorOfficeId = null, isApproval = true }) => {
     const snapshot = await TransmissionModel.findOne({ where: { id: transmissionId } });
     if (!snapshot) throw createHttpError('Transmission not found', 404);
     return transaction(async (tx) => {
@@ -110,6 +116,9 @@ const createHandoffService = ({ DocumentModel, TransmissionModel }) => {
       const transRow = await TransmissionModel.findOne({ where: { id: transmissionId }, transaction: tx, lock: tx.LOCK.UPDATE });
       if (!transRow) throw createHttpError('Transmission not found', 404);
       const trans = transRow.get({ plain: true });
+      if (!isApproval && (!actorOfficeId || trans.fromOfficeId !== actorOfficeId)) {
+        throw createHttpError('Only the sending office or an approval user can cancel this delivery.', 403);
+      }
       if (trans.receivedBy) throw createHttpError('A received delivery is part of the permanent receipt history.', 409);
       if (trans.transmissionType === 'Return') throw createHttpError('Confirm receipt at the originating office to complete this return.', 409);
       if (!trans.receivedBy) {

@@ -12,6 +12,9 @@ export const ROLE_HINTS = {
 export const isMayorsOffice = (office) =>
   office?.name === MAYORS_OFFICE_NAME || office?.id === MAYORS_OFFICE_ID;
 
+export const findMayorsOfficeId = (offices = []) =>
+  (offices || []).find(isMayorsOffice)?.id || MAYORS_OFFICE_ID;
+
 export const roleSlotTaken = (users, role, officeId, excludeUserId = null) =>
   users.some(
     (user) =>

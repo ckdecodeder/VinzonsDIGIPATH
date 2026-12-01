@@ -144,6 +144,12 @@ test('document deletion blocks archived and received records while allowing unre
   assert.equal(canDeleteDocument(draft, admin, [{ documentId: 'DOC-1', receivedBy: null }]), true);
   assert.equal(canDeleteDocument(draft, admin, [{ documentId: 'DOC-1', receivedBy: 'U-2' }]), false);
   assert.equal(canDeleteDocument({ ...draft, sendHistory: [{ receivedBy: 'U-2' }] }, admin, []), false);
+
+  const receptionist = { id: 'r1', role: 'Receptionist', officeId: 'OFF-002' };
+  const ownUnregisteredScan = { ...draft, intakeStatus: 'Pending Review', currentOfficeId: 'OFF-002', isUnregisteredHardwareScan: true };
+  assert.equal(canDeleteDocument(ownUnregisteredScan, receptionist, []), true);
+  assert.equal(canDeleteDocument({ ...ownUnregisteredScan, currentOfficeId: 'OFF-003' }, receptionist, []), false);
+  assert.equal(canDeleteDocument({ ...draft, currentOfficeId: 'OFF-002' }, receptionist, []), false);
 });
 
 test('return to sender requires confirmed return receipt at the originating office', () => {

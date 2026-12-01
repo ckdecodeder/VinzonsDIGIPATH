@@ -39,6 +39,7 @@ const { withModelTransaction } = require('../utils/transactionContext');
 const { snapshotGuard, assertCurrentCustody } = require('../utils/workflowGuard');
 const { workflowOperation } = require('../utils/workflowOperation');
 const { verifyRetainedArchiveCopies } = require('../utils/archiveWorkflow');
+const { findMayorsOfficeId: resolveMayorsOfficeId } = require('../utils/userRoles');
 
 const adminOnly = allowRoles('Admin');
 const allRoles = allowRoles('Admin', 'Mayor', 'Receptionist', 'Office');
@@ -64,8 +65,7 @@ const runPostSaveSideEffects = async (label, fn) => {
 
 const findMayorsOfficeId = async (directory) => {
   const offices = directory || await Office.find({}).lean();
-  const mayorOffice = (offices || []).find((office) => /mayor/i.test(office.name || ''));
-  return mayorOffice?.id || 'OFF-001';
+  return resolveMayorsOfficeId(offices);
 };
 
 const getOfficeLabel = async (officeId) => {
@@ -621,11 +621,7 @@ router.put('/:id', allRoles, asyncHandler(async (req, res) => {
     req.body[key] !== undefined && JSON.stringify(req.body[key] ?? null) !== JSON.stringify(existingPlain[key] ?? null)
   ));
   if (smsChanged) validateSmsPreferences({ ...existingPlain, ...req.body });
-  if (
-    req.body.documentTypeId !== undefined
-    && req.body.documentTypeId !== existingDoc.documentTypeId
-    && !isApprovalRole(req)
-  ) {
+  if (req.body.documentTypeId !== undefined && req.body.documentTypeId !== existingDoc.documentTypeId) {
     const [currentType, nextType] = await Promise.all([
       existingDoc.documentTypeId
         ? DocumentType.findOne({ id: existingDoc.documentTypeId }).lean()
@@ -634,7 +630,10 @@ router.put('/:id', allRoles, asyncHandler(async (req, res) => {
         ? DocumentType.findOne({ id: req.body.documentTypeId }).lean()
         : null,
     ]);
-    if ([currentType, nextType].some(type => typeMayorRequirement(type) !== 'direct')) {
+    if (req.body.documentTypeId && !nextType) {
+      return res.status(400).json({ message: 'Selected document type was not found.' });
+    }
+    if (!isApprovalRole(req) && [currentType, nextType].some(type => typeMayorRequirement(type) !== 'direct')) {
       return res.status(403).json({ message: 'Only an approval user can change a document type that affects Mayor approval' });
     }
   }
@@ -804,8 +803,9 @@ router.post('/:id/verify', approvalRoles, asyncHandler(async (req, res) => {
   const operation = workflowOperation(req, doc, intakeStatus === 'Approved' ? 'document_approved' : 'document_rejected');
   if (operation.recorded) return res.json(doc);
   assertCurrentCustody(req, doc);
-  if (!doc.mayorRequirement && doc.intakeStatus === 'Pending Review'
-    && (doc.timeline || []).some(event => event.action === 'hardware_scan')) {
+  if (doc.intakeStatus === 'Pending Review'
+    && (doc.timeline || []).some(event => event.action === 'hardware_scan')
+    && !(doc.timeline || []).some(event => event.action === 'scanner_intake')) {
     throw createHttpError('Register the captured document before recording a review decision.', 409);
   }
   if (doc.localReceiptRequired && !doc.localReceiptConfirmed) {
@@ -1121,8 +1121,8 @@ router.post('/:id/process-note', allRoles, asyncHandler(async (req, res) => {
   if (['sign_document', 'acknowledge_document'].includes(action)) {
     await runPostSaveSideEffects('process_office_notify', () => createNotification({
       officeId: doc.currentOfficeId,
-      title: 'Document finished',
-      message: `${doc.trackingNumber} is ${updates.status.toLowerCase()}.`,
+      title: action === 'sign_document' ? 'Document signed' : 'Document acknowledged',
+      message: `${doc.trackingNumber} is ${updates.status.toLowerCase()} and ready for the next workflow step.`,
       type: 'success',
       referenceType: 'document',
       referenceId: doc.id,
@@ -1199,11 +1199,20 @@ router.post('/:id/return-to-sender', allowRoles('Admin', 'Receptionist'), asyncH
   res.json(savedDoc);
 }));
 
-router.delete('/:id', adminOnly, asyncHandler(async (req, res) => {
+router.delete('/:id', scannerRoles, asyncHandler(async (req, res) => {
   let doc;
   await withModelTransaction(Document._Model, async () => {
     doc = await Document.findOne({ id: req.params.id }).forUpdate();
     if (!doc) { const error = new Error('Document not found'); error.status = 404; throw error; }
+    if (req.user.role === 'Receptionist') {
+      const isOwnUnregisteredScan = doc.intakeStatus === 'Pending Review'
+        && doc.currentOfficeId === getUserOfficeId(req)
+        && (doc.timeline || []).some(event => event.action === 'hardware_scan')
+        && !(doc.timeline || []).some(event => event.action === 'scanner_intake');
+      if (!isOwnUnregisteredScan) {
+        throw createHttpError('Receptionists can only discard unregistered scanner captures at their office.', 403);
+      }
+    }
     const [relatedTransmissions, relatedArchives, relatedEvents, relatedCommands] = await Promise.all([
       Transmission.find({ documentId: req.params.id }).select('id receivedBy').lean(),
       Archive.find({ documentId: req.params.id }).select('id').lean(),

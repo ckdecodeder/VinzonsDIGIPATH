@@ -39,6 +39,7 @@ const documentSummaryAttributes = {
   exclude: ['scannedImageUrl', 'scannedFiles', 'scannedText', 'timeline'],
   include: [
     [Sequelize.literal('CASE WHEN jsonb_typeof("scannedFiles") = \'array\' AND jsonb_array_length("scannedFiles") > 0 THEN jsonb_array_length("scannedFiles") WHEN COALESCE("scannedImageUrl", \'\') <> \'\' THEN 1 ELSE 0 END'), 'attachmentCount'],
+    [Sequelize.literal('("intakeStatus" = \'Pending Review\' AND jsonb_typeof("timeline") = \'array\' AND EXISTS (SELECT 1 FROM jsonb_array_elements("timeline") e WHERE e->>\'action\' = \'hardware_scan\') AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements("timeline") e WHERE e->>\'action\' = \'scanner_intake\'))'), 'isUnregisteredHardwareScan'],
   ],
 };
 module.exports = { parsePagination, contains, andFilters, readCollectionBatch, documentSummaryAttributes };

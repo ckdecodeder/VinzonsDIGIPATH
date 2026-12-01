@@ -253,7 +253,7 @@ const ArchiveList = ({
   };
   const archivableDocs = documents.filter(
     (d) =>
-      canArchiveDocument(d, currentUser) &&
+      canArchiveDocument(d, currentUser, documentTypes) &&
       !archives.some((a) => a.documentId === d.id),
   );
 
@@ -268,7 +268,7 @@ const ArchiveList = ({
               <p>Documents that are filed, archived, and stored for records</p>
             </div>
             <div className="page-header-actions page-header-actions--inline">
-              {currentRole !== "mayor" && <button className="btn btn-primary" onClick={() => setShowForm(true)}>
+              {['admin', 'mayor'].includes(currentRole) && <button className="btn btn-primary" onClick={() => setShowForm(true)}>
                 <Plus size={16} /> Archive Document
               </button>}
             </div>

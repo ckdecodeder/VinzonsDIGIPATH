@@ -220,3 +220,32 @@ test('ReceptionistDashboard guards Return to Sender, surfaces inbound Outgoing d
     assert.match(tag, /\btype="(?:button|submit|reset)"/, `Missing explicit button type on: ${tag}`);
   }
 });
+
+test('Batch 1 Figure 5 compliance: Signed stays pending for Receptionist, Office gets Complete processing, unregistered scan has no Review intake, and Mayor can archive on Archives page', () => {
+  const signedIncoming = document('Signed', { documentDirection: 'Incoming', currentOfficeId: 'MAYOR' });
+  assert.equal(matchesReceptionQueue(signedIncoming, 'Pending', { mayorsOfficeId: 'MAYOR' }), true);
+  assert.equal(matchesReceptionQueue(document('Completed', { documentDirection: 'Incoming' }), 'Pending', { mayorsOfficeId: 'MAYOR' }), false);
+
+  const receivedByOffice = document('Received', {
+    documentDirection: 'Incoming',
+    currentOfficeId: 'OFF-003',
+    requiredDestinationOfficeId: 'OFF-003',
+    destinationReceiptConfirmed: true,
+    mayorRequirement: 'direct',
+  });
+  assert.equal(getDocumentNextAction(receivedByOffice, { role: 'Office', officeId: 'OFF-003' }), 'Complete processing');
+
+  const unregisteredScan = document('Received', {
+    intakeStatus: 'Pending Review',
+    currentOfficeId: 'MAYOR',
+    isUnregisteredHardwareScan: true,
+  });
+  assert.equal(getDocumentNextAction(unregisteredScan, mayor), '');
+
+  const archiveSource = fs.readFileSync(new URL('../pages/ArchiveList.jsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(archiveSource, /currentRole\s*!==\s*["']mayor["']/);
+  assert.match(archiveSource, /\['admin',\s*'mayor'\]\.includes\(currentRole\)/);
+
+  const docListSource = fs.readFileSync(new URL('../pages/DocumentList.jsx', import.meta.url), 'utf8');
+  assert.match(docListSource, /aria-label=\{`Cancel delivery to \$\{toOfficeName\}`\}/);
+});

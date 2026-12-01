@@ -591,6 +591,26 @@ function App() {
     }
   };
 
+  const handleDeleteTransmission = async (id, officeName = '') => {
+    const userId = currentUser?.id;
+    const confirmed = await confirmUser({
+      type: 'danger',
+      title: 'Cancel pending delivery?',
+      message: officeName
+        ? `Cancel the unreceived delivery to ${officeName}? Any other office deliveries will stay active.`
+        : 'Cancel this unreceived office delivery? Any other office deliveries will stay active.',
+      confirmLabel: 'Cancel delivery',
+      cancelLabel: 'Keep delivery',
+    });
+    if (!confirmed || activeUserRef.current !== userId) return false;
+    await runMutation(() => transmissionService.delete(id));
+    if (activeUserRef.current !== userId) return false;
+    setTransmissions(prev => prev.filter(item => item.id !== id));
+    showActionToast('saved', 'Delivery cancelled');
+    refreshAfterMutation();
+    return true;
+  };
+
   const handleAddArchive = async (archive) => {
     const savedArchive = await runMutation(() => archiveService.create(archive));
     upsertArchive(savedArchive);
@@ -1094,6 +1114,7 @@ function App() {
                 pendingSendAttempts={pendingSendAttempts.current}
                 onReturnToSender={handleReturnToSender}
                 onReceiveTransmission={handleUpdateTransmission}
+                onCancelTransmission={handleDeleteTransmission}
                 onReceiveLocal={handleReceiveLocal}
                 onVerifyDocument={handleVerifyDocument}
                 onProcessDocument={handleProcessDocument}
@@ -1216,6 +1237,7 @@ function App() {
                 pendingSendAttempts={pendingSendAttempts.current}
                 onReturnToSender={handleReturnToSender}
                 onReceiveTransmission={handleUpdateTransmission}
+                onCancelTransmission={handleDeleteTransmission}
                 onReceiveLocal={handleReceiveLocal}
                 onVerifyDocument={handleVerifyDocument}
                 onProcessDocument={handleProcessDocument}
@@ -1303,6 +1325,7 @@ function App() {
                 pendingSendAttempts={pendingSendAttempts.current}
                 onReturnToSender={handleReturnToSender}
                 onReceiveTransmission={handleUpdateTransmission}
+                onCancelTransmission={handleDeleteTransmission}
                 onReceiveLocal={handleReceiveLocal}
                 onVerifyDocument={handleVerifyDocument}
                 onProcessDocument={handleProcessDocument}
@@ -1375,6 +1398,7 @@ function App() {
                 onSendReconciled={handleSendReconciled}
                 pendingSendAttempts={pendingSendAttempts.current}
                 onReceiveTransmission={handleUpdateTransmission}
+                onCancelTransmission={handleDeleteTransmission}
                 onReceiveLocal={handleReceiveLocal}
                 onReturnToSender={handleReturnToSender}
                 onVerifyDocument={handleVerifyDocument}

@@ -47,9 +47,11 @@ import {
   hasConfirmedReturn as hasConfirmedReturnByWorkflow,
   isInternalDocument,
   isOfficeReadOnlyTracking,
+  isUnregisteredHardwareScan,
   localReceiptPending,
   mayorDecisionPending,
 } from '../utils/documentActionRules';
+import { findMayorsOfficeId } from '../utils/userRoles';
 
 const priorityLevels = ['All', ...defaultPriorityLevels.map(level => level.label)];
 
@@ -68,6 +70,7 @@ const DocumentList = ({
   onSendReconciled,
   pendingSendAttempts,
   onReceiveTransmission,
+  onCancelTransmission,
   onReceiveLocal,
   onVerifyDocument,
   onReturnToSender,
@@ -87,7 +90,7 @@ const DocumentList = ({
   const formId = useId();
   const sendDocument = onSendDocument || (async () => null);
 
-  const mayorsOfficeId = offices.find(o => o.name?.toLowerCase().includes('mayor'))?.id || 'OFF-001';
+  const mayorsOfficeId = findMayorsOfficeId(offices);
   const isOfficeUser = currentRole === 'office' || currentUser?.role === 'Office';
   const canCreate = currentRole === 'admin' || currentRole === 'receptionist' || isOfficeUser;
   const getInitialForm = () => {
@@ -181,6 +184,7 @@ const DocumentList = ({
   const localSendAttempts = useRef(new Map());
   const sendAttempts = pendingSendAttempts || localSendAttempts.current;
   const [receivingDocumentId, setReceivingDocumentId] = useState('');
+  const [cancellingTransmissionId, setCancellingTransmissionId] = useState('');
   const [completingDocumentId, setCompletingDocumentId] = useState('');
   const [verifyingDocumentId, setVerifyingDocumentId] = useState('');
   const [returningDocumentId, setReturningDocumentId] = useState('');
@@ -328,6 +332,22 @@ const DocumentList = ({
   const getDestinationOfficeLabel = doc => doc.requiredDestinationOfficeId
     ? getOfficeName(doc.requiredDestinationOfficeId)
     : (doc.destinationOfficeOther || (doc.destinationOfficeId ? getOfficeName(doc.destinationOfficeId) : '—'));
+  const handleCancelDelivery = async (doc, transmissionId, officeName) => {
+    if (cancellingTransmissionId || !onCancelTransmission || !transmissionId) return;
+    setCancellingTransmissionId(transmissionId);
+    try {
+      const cancelled = await onCancelTransmission(transmissionId, officeName);
+      if (cancelled) {
+        const fresh = await documentService.getById(doc.id).catch(() => null);
+        if (fresh) setDetailDoc(current => current?.id === doc.id ? fresh : current);
+      }
+    } catch {
+      // The shared mutation handler displays the API error.
+    } finally {
+      setCancellingTransmissionId('');
+    }
+  };
+
   const renderDeliveryStatus = (doc) => {
     const recipients = getDeliveryRecipients(doc);
     const currentDeliveryIds = new Set(recipients.map((event) => event.transmissionId || event.id));
@@ -341,14 +361,43 @@ const DocumentList = ({
     ];
     if (!deliveries.length) return null;
     return <div className="document-detail-section document-deliveries-section">
-      <h4><Send size={14} /> Office Deliveries</h4>
-      {deliveries.map((event) => <div key={event.id} className="detail-pair">
-        <span>{getOfficeName(event.toOfficeId)}{event.note && <small className="document-delivery-custody">{event.note}</small>}</span>
-        <strong>{event.receivedBy ? <>
-          Received
-          {event.receivedAt && <time dateTime={event.receivedAt}>{formatDateTime(event.receivedAt)}</time>}
-        </> : 'Awaiting receipt'}</strong>
-      </div>)}
+      <h4><Send size={14} aria-hidden="true" /> Office Deliveries</h4>
+      {deliveries.map((event) => {
+        const txId = event.transmissionId || event.id;
+        const txRecord = transmissions.find((item) => item.id === txId);
+        const isReturn = (event.transmissionType || txRecord?.transmissionType) === 'Return';
+        const fromOfficeId = event.fromOfficeId || txRecord?.fromOfficeId;
+        const toOfficeName = getOfficeName(event.toOfficeId);
+        const canCancel = Boolean(
+          onCancelTransmission
+          && !event.receivedBy
+          && !isReturn
+          && (isApprovalUser || (currentUser?.officeId && fromOfficeId === currentUser.officeId)),
+        );
+        return <div key={event.id} className="detail-pair">
+          <span>{toOfficeName}{event.note && <small className="document-delivery-custody">{event.note}</small>}</span>
+          <strong>
+            {event.receivedBy ? <>
+              Received
+              {event.receivedAt && <time dateTime={event.receivedAt}>{formatDateTime(event.receivedAt)}</time>}
+            </> : <>
+              Awaiting receipt
+              {canCancel && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  style={{ marginLeft: '0.5rem' }}
+                  aria-label={`Cancel delivery to ${toOfficeName}`}
+                  disabled={Boolean(cancellingTransmissionId)}
+                  onClick={() => handleCancelDelivery(doc, txId, toOfficeName)}
+                >
+                  <X size={12} aria-hidden="true" /> {cancellingTransmissionId === txId ? 'Cancelling…' : 'Cancel delivery'}
+                </button>
+              )}
+            </>}
+          </strong>
+        </div>;
+      })}
     </div>;
   };
 
@@ -797,8 +846,13 @@ const DocumentList = ({
     if (receivingDocumentId) return;
     setReceivingDocumentId(doc.id);
     try {
-      if (pending) await onReceiveTransmission(pending.id, { receivedBy: currentUser?.id });
-      else if (canReceiveLocal(doc)) {
+      if (pending) {
+        const savedTrans = await onReceiveTransmission(pending.id, { receivedBy: currentUser?.id });
+        if (savedTrans) {
+          const fresh = await documentService.getById(doc.id).catch(() => null);
+          if (fresh) setDetailDoc(current => current?.id === doc.id ? fresh : current);
+        }
+      } else if (canReceiveLocal(doc)) {
         const saved = await onReceiveLocal(doc);
         if (saved) setDetailDoc(current => current?.id === doc.id ? saved : current);
       }
@@ -1134,8 +1188,8 @@ const DocumentList = ({
   );
   const canApproveMayorAction = doc => canTakeDocumentAction(doc) && waitingForMayor(doc)
     && doc.currentOfficeId === mayorsOfficeId && getMayorRequirement(doc, documentTypes) === 'approval';
-  const canAcknowledgeDocument = doc => canAcknowledgeByWorkflow(doc, approvalActor) && !waitingForMayor(doc);
-  const canArchiveDocument = (doc) => canArchiveByWorkflow(doc, approvalActor);
+  const canAcknowledgeDocument = doc => canAcknowledgeByWorkflow(doc, approvalActor) && !waitingForMayor(doc) && !destinationReceiptPending(doc);
+  const canArchiveDocument = (doc) => canArchiveByWorkflow(doc, approvalActor, documentTypes);
   const canRejectDocument = doc => canVerify && canRejectByWorkflow(doc, approvalActor)
     && (!doc.mayorRequirement || (waitingForMayor(doc) && doc.currentOfficeId === mayorsOfficeId));
   const pageTitle = isOfficeUser ? 'My Documents' : 'Documents';
@@ -1164,7 +1218,7 @@ const DocumentList = ({
           </button>
         )}
         {canVerify && doc.intakeStatus === 'Pending Review' && doc.currentOfficeId === currentUser?.officeId
-          && (doc.mayorRequirement || (doc.timeline && !doc.timeline.some(event => event.action === 'hardware_scan')))
+          && !isUnregisteredHardwareScan(doc)
           && !localReceiptPending(doc) && registrationStatuses.includes(getWorkflowStatus(doc)) && (
           <button type="button" className="btn btn-sm btn-success" disabled={Boolean(verifyingDocumentId)} onClick={() => handleApproveIntake(doc)}>
             <CheckCircle2 size={14} /> {verifyingDocumentId === doc.id ? 'Approving…' : 'Approve intake'}

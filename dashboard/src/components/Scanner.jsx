@@ -46,7 +46,7 @@ import {
   getPriorityInfo,
 } from "../data/mockData";
 import { getSortLayerHint, resolveSortLayer } from "../utils/sortLayer";
-import { MAYORS_OFFICE_ID } from "../utils/userRoles";
+import { MAYORS_OFFICE_ID, findMayorsOfficeId } from "../utils/userRoles";
 
 const OTHER_OFFICE_VALUE = '__external_source__';
 const PHYSICAL_CAMERA_VALUE = 'physical-scanner';
@@ -345,7 +345,7 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
   const canSetInitialStatus = false;
   const defaultSourceOfficeId = currentUser?.officeId || offices[0]?.id || MAYORS_OFFICE_ID;
   const receptionOfficeId = currentUser?.officeId || MAYORS_OFFICE_ID;
-  const mayorsOfficeId = offices.find(o => o.name?.toLowerCase().includes('mayor'))?.id || MAYORS_OFFICE_ID;
+  const mayorsOfficeId = findMayorsOfficeId(offices);
   const isOtherDocumentType = (typeId) => {
     const docType = documentTypes.find(item => item.id === typeId);
     return docType?.category?.toLowerCase().includes('other');
