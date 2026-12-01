@@ -82,8 +82,10 @@ class RealtimeHub {
       perMessageDeflate: false,
       maxPayload: getStreamMaxPayloadBytes(),
     });
+    this.wss.on('error', () => {});
 
     server.on('upgrade', (request, socket, head) => {
+      socket.on('error', () => {});
       let pathname = '/';
       try {
         pathname = new URL(request.url, `http://${request.headers.host || 'localhost'}`).pathname;
@@ -101,6 +103,7 @@ class RealtimeHub {
       socket.setKeepAlive(true, 15000);
 
       this.wss.handleUpgrade(request, socket, head, (ws) => {
+        ws.on('error', () => {});
         ws.isAlive = true;
         ws.subscriptions = new Set();
         ws.auth = null;
@@ -220,76 +223,80 @@ class RealtimeHub {
     this.trackUserClient(ws);
 
     ws.on('message', (data, isBinary) => {
-      ws.isAlive = true;
-      if (isBinary) return;
+      try {
+        ws.isAlive = true;
+        if (isBinary) return;
 
-      const msg = parseJson(data.toString());
-      if (!msg?.type) return;
+        const msg = parseJson(data.toString());
+        if (!msg || typeof msg.type !== 'string') return;
 
-      if (msg.type === 'auth') {
-        this.authenticateUser(ws, msg.token).catch(() => this.revokeSocket(ws));
-        return;
-      }
-
-      if (!this.isUserLive(ws)) {
-        sendJson(ws, { type: 'auth:error', message: 'Authenticate first' });
-        return;
-      }
-
-      if (WEBRTC_SIGNAL_TYPES.has(msg.type)) {
-        if (!this.canViewScanner(ws)) return;
-        if (msg.type === 'scanner:webrtc:offer' && msg.channel && msg.sdp) {
-          const parts = msg.channel.split(':');
-          const deviceId = msg.deviceId || parts[1];
-          if (!deviceId) return;
-          this.relayWebRtcToDevice(ws.auth.userId, deviceId, {
-            type: 'scanner:webrtc:offer',
-            channel: msg.channel,
-            userId: ws.auth.userId,
-            sdp: msg.sdp,
-          });
-        } else if (msg.type === 'scanner:webrtc:ice' && msg.channel && msg.candidate) {
-          const parts = msg.channel.split(':');
-          const deviceId = msg.deviceId || parts[1];
-          if (!deviceId) return;
-          this.relayWebRtcToDevice(ws.auth.userId, deviceId, {
-            type: 'scanner:webrtc:ice',
-            channel: msg.channel,
-            userId: ws.auth.userId,
-            candidate: msg.candidate,
-          });
+        if (msg.type === 'auth') {
+          this.authenticateUser(ws, typeof msg.token === 'string' ? msg.token : '').catch(() => this.revokeSocket(ws));
+          return;
         }
-        return;
-      }
 
-      if (msg.type === 'subscribe' && msg.channel) {
-        if (typeof msg.channel !== 'string' || ws.subscriptions.size >= 128) return;
-        if (msg.channel.startsWith('scanner:') && !this.canViewScanner(ws)) return;
-        ws.subscriptions.add(msg.channel);
-        sendJson(ws, { type: 'subscribed', channel: msg.channel });
-        const streamMatch = /^scanner:([^:]+):stream$/.exec(msg.channel);
-        if (streamMatch) {
-          this.pushLatestStreamFrameToClient(ws, streamMatch[1]);
+        if (!this.isUserLive(ws)) {
+          sendJson(ws, { type: 'auth:error', message: 'Authenticate first' });
+          return;
         }
-        return;
-      }
 
-      if (msg.type === 'unsubscribe' && msg.channel) {
-        ws.subscriptions.delete(msg.channel);
-        sendJson(ws, { type: 'unsubscribed', channel: msg.channel });
-        return;
-      }
-
-      if (msg.type === 'stream:consumer' && msg.deviceId) {
-        if (!this.canViewScanner(ws)) return;
-        const paintFps = Number(msg.paintFps);
-        if (Number.isFinite(paintFps) && paintFps >= 0) {
-          this.streamConsumerStats.set(msg.deviceId, {
-            paintFps,
-            at: Date.now(),
-          });
+        if (WEBRTC_SIGNAL_TYPES.has(msg.type)) {
+          if (!this.canViewScanner(ws)) return;
+          if (msg.type === 'scanner:webrtc:offer' && typeof msg.channel === 'string' && msg.channel && msg.sdp) {
+            const parts = msg.channel.split(':');
+            const deviceId = (typeof msg.deviceId === 'string' && msg.deviceId) || parts[1];
+            if (!deviceId) return;
+            this.relayWebRtcToDevice(ws.auth.userId, deviceId, {
+              type: 'scanner:webrtc:offer',
+              channel: msg.channel,
+              userId: ws.auth.userId,
+              sdp: msg.sdp,
+            });
+          } else if (msg.type === 'scanner:webrtc:ice' && typeof msg.channel === 'string' && msg.channel && msg.candidate) {
+            const parts = msg.channel.split(':');
+            const deviceId = (typeof msg.deviceId === 'string' && msg.deviceId) || parts[1];
+            if (!deviceId) return;
+            this.relayWebRtcToDevice(ws.auth.userId, deviceId, {
+              type: 'scanner:webrtc:ice',
+              channel: msg.channel,
+              userId: ws.auth.userId,
+              candidate: msg.candidate,
+            });
+          }
+          return;
         }
-        return;
+
+        if (msg.type === 'subscribe' && msg.channel) {
+          if (typeof msg.channel !== 'string' || ws.subscriptions.size >= 128) return;
+          if (msg.channel.startsWith('scanner:') && !this.canViewScanner(ws)) return;
+          ws.subscriptions.add(msg.channel);
+          sendJson(ws, { type: 'subscribed', channel: msg.channel });
+          const streamMatch = /^scanner:([^:]+):stream$/.exec(msg.channel);
+          if (streamMatch) {
+            this.pushLatestStreamFrameToClient(ws, streamMatch[1]);
+          }
+          return;
+        }
+
+        if (msg.type === 'unsubscribe' && typeof msg.channel === 'string' && msg.channel) {
+          ws.subscriptions.delete(msg.channel);
+          sendJson(ws, { type: 'unsubscribed', channel: msg.channel });
+          return;
+        }
+
+        if (msg.type === 'stream:consumer' && typeof msg.deviceId === 'string' && msg.deviceId) {
+          if (!this.canViewScanner(ws)) return;
+          const paintFps = Number(msg.paintFps);
+          if (Number.isFinite(paintFps) && paintFps >= 0) {
+            this.streamConsumerStats.set(msg.deviceId, {
+              paintFps,
+              at: Date.now(),
+            });
+          }
+          return;
+        }
+      } catch {
+        // Ignore malformed client frames rather than terminating the server.
       }
     });
 
@@ -406,65 +413,69 @@ class RealtimeHub {
     };
 
     ws.on('message', (data, isBinary) => {
-      ws.isAlive = true;
-      if (isBinary) {
-        if (!ws.auth?.deviceId) return;
-        this.relayStreamFrame(ws.auth.deviceId, data);
-        // The device keeps at most a couple of frames in flight, so frames never queue up in the tunnel.
-        sendJson(ws, { type: 'stream:ack' });
-        return;
-      }
-
-      const msg = parseJson(data.toString());
-      if (!msg?.type) return;
-
-      if (msg.type === 'auth') {
-        const deviceId = msg.deviceId?.trim();
-        const apiKey = msg.apiKey?.trim();
-        if (!deviceId || !apiKey || apiKey !== getDeviceApiKey()) {
-          sendJson(ws, { type: 'auth:error', message: 'Invalid device credentials' });
-          ws.close(4401, 'Invalid device credentials');
+      try {
+        ws.isAlive = true;
+        if (isBinary) {
+          if (!ws.auth?.deviceId) return;
+          this.relayStreamFrame(ws.auth.deviceId, data);
+          // The device keeps at most a couple of frames in flight, so frames never queue up in the tunnel.
+          sendJson(ws, { type: 'stream:ack' });
           return;
         }
-        registerDevice(deviceId);
-        return;
-      }
 
-      if (!ws.auth?.deviceId) {
-        sendJson(ws, { type: 'auth:error', message: 'Authenticate first' });
-        return;
-      }
+        const msg = parseJson(data.toString());
+        if (!msg || typeof msg.type !== 'string') return;
 
-      if (WEBRTC_SIGNAL_TYPES.has(msg.type)) {
-        if (msg.type === 'scanner:webrtc:answer' && msg.userId && msg.sdp) {
-          this.relayWebRtcToUser(msg.userId, {
-            type: 'scanner:webrtc:answer',
-            channel: msg.channel,
-            sdp: msg.sdp,
-          });
-        } else if (msg.type === 'scanner:webrtc:ice' && msg.userId && msg.candidate) {
-          this.relayWebRtcToUser(msg.userId, {
-            type: 'scanner:webrtc:ice',
-            channel: msg.channel,
-            candidate: msg.candidate,
-          });
+        if (msg.type === 'auth') {
+          const deviceId = typeof msg.deviceId === 'string' ? msg.deviceId.trim() : '';
+          const apiKey = typeof msg.apiKey === 'string' ? msg.apiKey.trim() : '';
+          if (!deviceId || !apiKey || apiKey !== getDeviceApiKey()) {
+            sendJson(ws, { type: 'auth:error', message: 'Invalid device credentials' });
+            ws.close(4401, 'Invalid device credentials');
+            return;
+          }
+          registerDevice(deviceId);
+          return;
         }
-        return;
-      }
 
-      if (msg.type === 'heartbeat' || msg.type === 'device_connected' || msg.type === 'device_disconnected') {
-        this.handlePresenceAsync(ws, msg);
-        return;
-      }
+        if (!ws.auth?.deviceId) {
+          sendJson(ws, { type: 'auth:error', message: 'Authenticate first' });
+          return;
+        }
 
-      // Live camera-light state: relayed as-is (no DB write) so the dashboard follows the knob and buttons instantly.
-      if (msg.type === 'camera_light') {
-        this.broadcastToUsers({
-          type: 'camera_light',
-          deviceId: ws.auth.deviceId,
-          light: msg.payload || {},
-          command: msg.command || null,
-        });
+        if (WEBRTC_SIGNAL_TYPES.has(msg.type)) {
+          if (msg.type === 'scanner:webrtc:answer' && typeof msg.userId === 'string' && msg.userId && msg.sdp) {
+            this.relayWebRtcToUser(msg.userId, {
+              type: 'scanner:webrtc:answer',
+              channel: msg.channel,
+              sdp: msg.sdp,
+            });
+          } else if (msg.type === 'scanner:webrtc:ice' && typeof msg.userId === 'string' && msg.userId && msg.candidate) {
+            this.relayWebRtcToUser(msg.userId, {
+              type: 'scanner:webrtc:ice',
+              channel: msg.channel,
+              candidate: msg.candidate,
+            });
+          }
+          return;
+        }
+
+        if (msg.type === 'heartbeat' || msg.type === 'device_connected' || msg.type === 'device_disconnected') {
+          this.handlePresenceAsync(ws, msg);
+          return;
+        }
+
+        // Live camera-light state: relayed as-is (no DB write) so the dashboard follows the knob and buttons instantly.
+        if (msg.type === 'camera_light') {
+          this.broadcastToUsers({
+            type: 'camera_light',
+            deviceId: ws.auth.deviceId,
+            light: msg.payload || {},
+            command: msg.command || null,
+          }, client => this.canViewScanner(client));
+        }
+      } catch {
+        // Ignore malformed device frames rather than terminating the server.
       }
     });
 

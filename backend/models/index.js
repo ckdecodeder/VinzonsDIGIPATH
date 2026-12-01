@@ -340,15 +340,15 @@ const migrateDocumentRoutingFields = async () => {
 
 const syncModels = async () => {
   if (!sequelize) return;
+  // Create missing tables first so brand-new databases can run follow-up column migrations safely.
+  // Use sync() without alter — alter:true would try to downgrade TEXT -> VARCHAR(255).
+  await sequelize.sync();
   await migrateDocumentTypeCategory();
   await migrateDeviceBridgeUrl();
   await migrateDocumentSendFields();
   await migrateDocumentTypeRoutingFields();
   await migrateDocumentRoutingFields();
   await sequelize.query('ALTER TABLE IF EXISTS archives ADD COLUMN IF NOT EXISTS "finalAttachmentId" TEXT;');
-  // Use sync() without alter — tables were already created correctly by migrate-pg.js
-  // alter:true would try to downgrade TEXT → VARCHAR(255), breaking existing data
-  await sequelize.sync();
   console.log('All PostgreSQL tables verified.');
 };
 

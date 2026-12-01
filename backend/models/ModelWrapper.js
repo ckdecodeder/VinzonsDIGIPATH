@@ -14,6 +14,9 @@ const bcrypt = require('bcryptjs');
 const { sequelize } = require('../config/db');
 const { currentTransaction, withModelTransaction } = require('../utils/transactionContext');
 
+const BCRYPT_HASH_RE = /^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/;
+const hashPasswordIfNeeded = async (value) => (value && !BCRYPT_HASH_RE.test(value) ? bcrypt.hash(value, 10) : value);
+
 const JSONB_ARRAY_FIELDS = new Set([
   'timeline',
   'sendHistory',
@@ -183,9 +186,9 @@ class ModelInstance {
     const data = { ...this };
     delete data._wrapper;
 
-    // Hash password if it looks like it needs it
-    if (data.password && !data.password.startsWith('$2')) {
-      data.password = await bcrypt.hash(data.password, 10);
+    // Hash password if it is not already a full 60-character bcrypt hash
+    if (data.password) {
+      data.password = await hashPasswordIfNeeded(data.password);
     }
 
     if (this._persisted && data.id !== this._identity) throw new Error('Record identity is immutable');
@@ -357,11 +360,11 @@ class ModelWrapper {
     const where = this._buildWhere(filter);
     return withModelTransaction(this._Model, async (transaction) => {
       const row = await this._Model.findOne({ where, transaction, lock: transaction.LOCK.UPDATE });
-      if (!row) return null;
+      if (!row && !opts.upsert) return null;
 
-      const current = structuredClone(toPlain(row));
+      const current = row ? structuredClone(toPlain(row)) : {};
       // A guarded idempotent replay may return false to preserve the original outcome.
-      if (opts.validate && await opts.validate(current) === false) return new ModelInstance(current, this);
+      if (row && opts.validate && await opts.validate(current) === false) return new ModelInstance(current, this);
       const changes = {};
 
       // Handle $set, $push, $addToSet, $inc
@@ -400,11 +403,22 @@ class ModelWrapper {
       }
 
       // Hash password if needed
-      if (changes.id !== undefined && changes.id !== current.id) {
+      if (row && changes.id !== undefined && changes.id !== current.id) {
         const error = new Error('Record identity is immutable'); error.status = 400; throw error;
       }
-      if (changes.password && !changes.password.startsWith('$2')) {
-        changes.password = await bcrypt.hash(changes.password, 10);
+      if (changes.password) {
+        changes.password = await hashPasswordIfNeeded(changes.password);
+      }
+
+      if (!row) {
+        const seed = {};
+        for (const [key, value] of Object.entries(filter || {})) {
+          if (!key.startsWith('$') && !key.includes('.') && (value === null || typeof value !== 'object')) {
+            seed[key === '_id' ? 'id' : key] = value;
+          }
+        }
+        const created = await this._Model.create({ ...seed, ...changes }, { transaction });
+        return opts.new === false ? null : new ModelInstance(toPlain(created), this);
       }
 
       await row.update(changes, { transaction });
@@ -465,8 +479,8 @@ class ModelWrapper {
       }
     }
 
-    if (changes.password && !changes.password.startsWith('$2')) {
-      changes.password = await bcrypt.hash(changes.password, 10);
+    if (changes.password) {
+      changes.password = await hashPasswordIfNeeded(changes.password);
     }
 
     if (row) {

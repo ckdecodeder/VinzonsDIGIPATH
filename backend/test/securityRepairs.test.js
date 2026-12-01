@@ -93,3 +93,137 @@ test('bridge timeout covers a stalled body and redirects are rejected', async ()
   await assert.rejects(context.module.exports.fetchBridgeEndpoint('http://192.168.1.45:8080', '/status'), /deadline/);
   assert.equal(redirect, 'error');
 });
+
+test('malformed WebSocket frames do not crash and camera_light stays scoped to scanner roles', () => {
+  const originalKey = process.env.DEVICE_API_KEY;
+  process.env.DEVICE_API_KEY = 'synthetic-device-key-with-sufficient-length-1234';
+  try {
+    const hub = new RealtimeHub();
+    const devWs = socket();
+    hub.handleDeviceSocket(devWs, {});
+    assert.doesNotThrow(() => {
+      devWs.emit('message', Buffer.from(JSON.stringify({ type: 'auth', deviceId: 123, apiKey: 'x' })), false);
+    });
+    assert.equal(devWs.closed, 4401);
+
+    const adminWs = socket('ADMIN', 'Admin');
+    const officeWs = socket('OFFICE', 'Office');
+    hub.handleUserSocket(adminWs);
+    hub.handleUserSocket(officeWs);
+    assert.doesNotThrow(() => {
+      adminWs.emit('message', Buffer.from(JSON.stringify({ type: 'scanner:webrtc:offer', channel: 123, sdp: 'x' })), false);
+    });
+
+    const authedDev = socket();
+    hub.handleDeviceSocket(authedDev, {});
+    hub.recordDeviceConnected = () => {};
+    hub.broadcastDevicePresence = () => {};
+    hub.resendPendingCommands = () => {};
+    authedDev.emit('message', Buffer.from(JSON.stringify({ type: 'auth', deviceId: 'DEV-001', apiKey: process.env.DEVICE_API_KEY })), false);
+    authedDev.emit('message', Buffer.from(JSON.stringify({ type: 'camera_light', payload: { on: true } })), false);
+    assert.equal(adminWs.messages.filter(m => m.type === 'camera_light').length, 1);
+    assert.equal(officeWs.messages.filter(m => m.type === 'camera_light').length, 0);
+  } finally {
+    if (originalKey === undefined) delete process.env.DEVICE_API_KEY; else process.env.DEVICE_API_KEY = originalKey;
+  }
+});
+
+test('ModelWrapper hashes passwords starting with $2 and supports findOneAndUpdate upsert', async () => {
+  const bcrypt = require('bcryptjs');
+  const { ModelWrapper } = require('../models/ModelWrapper');
+  const rows = [];
+  const fakeSeq = {
+    sequelize: { transaction: async (fn) => fn({ LOCK: { UPDATE: 'UPDATE' } }) },
+    findOne: async ({ where }) => {
+      const hit = rows.find(r => r.id === where.id);
+      if (!hit) return null;
+      return { toJSON: () => ({ ...hit }), update: async (patch) => Object.assign(hit, patch) };
+    },
+    create: async (data) => {
+      const stored = { ...data };
+      rows.push(stored);
+      return { toJSON: () => ({ ...stored }) };
+    },
+  };
+  const wrapper = new ModelWrapper(fakeSeq);
+  const upserted = await wrapper.findOneAndUpdate(
+    { id: 'DEV-002' },
+    { $set: { name: 'Scanner 2', password: '$2026Vinzons!' } },
+    { upsert: true, new: true },
+  );
+  assert.equal(upserted.id, 'DEV-002');
+  assert.notEqual(upserted.password, '$2026Vinzons!');
+  assert.equal(await bcrypt.compare('$2026Vinzons!', upserted.password), true);
+
+  const realHash = upserted.password;
+  const untouched = await wrapper.findOneAndUpdate({ id: 'DEV-002' }, { $set: { password: realHash } }, { new: true });
+  assert.equal(untouched.password, realHash);
+});
+
+test('userRoles blocks moving existing users into forbidden offices or duplicate Admin slots', () => {
+  const { validateRoleAssignment } = require('../utils/userRoles');
+  const offices = [
+    { id: 'OFF-001', name: "Mayor's Office" },
+    { id: 'OFF-002', name: 'Treasury' },
+    { id: 'OFF-003', name: 'Engineering' },
+  ];
+  const users = [
+    { id: 'U-MAYOR', role: 'Mayor', officeId: 'OFF-001' },
+    { id: 'U-ADM-2', role: 'Admin', officeId: 'OFF-002' },
+    { id: 'U-ADM-3', role: 'Admin', officeId: 'OFF-003' },
+    { id: 'U-REC-2', role: 'Receptionist', officeId: 'OFF-002' },
+  ];
+  assert.notEqual(validateRoleAssignment({ role: 'Admin', officeId: 'OFF-003', offices, users, excludeUserId: 'U-ADM-2' }), '');
+  assert.notEqual(validateRoleAssignment({ role: 'Mayor', officeId: 'OFF-003', offices, users, excludeUserId: 'U-MAYOR' }), '');
+  assert.notEqual(validateRoleAssignment({ role: 'Receptionist', officeId: 'OFF-001', offices, users, excludeUserId: 'U-REC-2' }), '');
+  assert.equal(validateRoleAssignment({ role: 'Admin', officeId: 'OFF-002', offices, users, excludeUserId: 'U-ADM-2' }), '');
+});
+
+test('rateLimit stops tracking enumeration and username spraying across distinct keys', () => {
+  const { trackingLimiter, loginLimiter, _rateLimitBuckets } = require('../utils/rateLimit');
+  _rateLimitBuckets.clear();
+  const makeRes = () => ({ statusCode: 200, headers: {}, setHeader(k, v) { this.headers[k] = v; }, status(c) { this.statusCode = c; return this; }, json() {} });
+  for (let i = 0; i < 80; i++) {
+    let passed = false;
+    trackingLimiter({ ip: '10.0.0.5', params: { trackingNumber: `TRK-${i}` } }, makeRes(), () => { passed = true; });
+    assert.equal(passed, true);
+  }
+  const blockedTrack = makeRes();
+  trackingLimiter({ ip: '10.0.0.5', params: { trackingNumber: 'TRK-NEW' } }, blockedTrack, () => assert.fail('Should be rate-limited'));
+  assert.equal(blockedTrack.statusCode, 429);
+
+  for (let i = 0; i < 40; i++) {
+    let passed = false;
+    loginLimiter({ ip: '10.0.0.6', body: { username: `user-${i}` } }, makeRes(), () => { passed = true; });
+    assert.equal(passed, true);
+  }
+  const blockedLogin = makeRes();
+  loginLimiter({ ip: '10.0.0.6', body: { username: 'user-spray' } }, blockedLogin, () => assert.fail('Should hit IP login cap'));
+  assert.equal(blockedLogin.statusCode, 429);
+});
+
+test('CORS rejects untrusted public origins and publicApiUrl ignores spoofed forwarded host by default', () => {
+  const { isAllowedCorsOrigin } = require('../utils/cors');
+  const { getPublicApiUrl } = require('../utils/publicApiUrl');
+  const prevEnv = { NODE_ENV: process.env.NODE_ENV, CORS_ALLOW_ALL: process.env.CORS_ALLOW_ALL, PUBLIC_API_URL: process.env.PUBLIC_API_URL, TRUST_PROXY: process.env.TRUST_PROXY };
+  try {
+    process.env.NODE_ENV = 'development';
+    delete process.env.CORS_ALLOW_ALL;
+    delete process.env.PUBLIC_API_URL;
+    delete process.env.TRUST_PROXY;
+
+    assert.equal(isAllowedCorsOrigin('http://localhost:5173'), true);
+    assert.equal(isAllowedCorsOrigin('http://192.168.1.50:5173'), true);
+    assert.equal(isAllowedCorsOrigin('https://digipath-zeta.vercel.app'), true);
+    assert.equal(isAllowedCorsOrigin('https://attacker.vercel.app'), false);
+    assert.equal(isAllowedCorsOrigin('http://203.0.113.10:5173'), false);
+    assert.equal(isAllowedCorsOrigin('https://evil.example'), false);
+
+    const fakeReq = { protocol: 'http', get: (h) => (h === 'x-forwarded-host' ? 'evil.example' : h === 'host' ? 'localhost:5000' : '') };
+    assert.equal(getPublicApiUrl(fakeReq), 'http://localhost:5000');
+  } finally {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
+});

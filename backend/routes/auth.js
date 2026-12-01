@@ -9,11 +9,15 @@ const { asyncHandler, requireFields, createLogEntry } = require('../utils/helper
 const { loginLimiter } = require('../utils/rateLimit');
 
 router.post('/login', loginLimiter, asyncHandler(async (req, res) => {
-  const { username, password } = req.body;
-  requireFields(req.body, ['username', 'password']);
+  const { username, password } = req.body || {};
+  if (typeof username !== 'string' || typeof password !== 'string') {
+    return res.status(400).json({ message: 'Username and password must be text.' });
+  }
+  const cleanUsername = username.trim();
+  requireFields({ username: cleanUsername, password }, ['username', 'password']);
 
   const login = await withModelTransaction(UserModel, async transaction => {
-    const user = await User.findOne({ username }).select('+password').forUpdate();
+    const user = await User.findOne({ username: cleanUsername }).select('+password').forUpdate();
     if (!user || !(await user.matchPassword(password))) return null;
     await LoginSessionModel.destroy({ where: { expiresAt: { [Op.lte]: new Date() } }, transaction });
     const token = await issueSession(user, transaction);

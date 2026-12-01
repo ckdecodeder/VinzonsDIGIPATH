@@ -37,6 +37,34 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-12-02] — Batch 2: Fix critical security, RBAC, WebSocket crash, and DB boot issues
+
+- **Type / state:** FIX / LOCAL on `main` based on `5da7dea` (uncommitted local checkout).
+- **Author / time:** Antigravity; 2026-12-02 02:02 Asia/Manila
+- **Request / reason:** User authorized implementing Batch 2 (Critical Security & Crash Fixes: #1, #7, #8, #9) in Ponytail mode.
+- **Branch / revision:** `main` based on `5da7dea`.
+- **Changes / files:**
+  - `backend/ws/realtimeHub.js`: added `'error'` listeners on `wss`, upgrade `socket`, and each `ws`; wrapped user and device `message` handlers in `try/catch`; required string types before `.trim()` and `.split()`; scoped `camera_light` broadcasts to `canViewScanner`.
+  - `backend/routes/auth.js`: rejected non-string `username`/`password` with HTTP `400` and trimmed `username` before querying.
+  - `backend/routes/users.js`: replaced raw `...body` spread with an explicit string-validated field allowlist (`USER_FIELDS`); required `officeId` on `POST /`; validated `payload.role !== undefined || payload.officeId !== undefined` (blocking blank `officeId` bypass); wrapped `POST /` and `PUT /:id` role checks, writes, and audit logs inside `withModelTransaction`.
+  - `backend/utils/userRoles.js` & `dashboard/src/utils/userRoles.js`: kept `editingUser.role` only when `editingUser.officeId === officeId` so moving users across offices cannot bypass Mayor/Admin/Receptionist rules.
+  - `backend/models/ModelWrapper.js`: replaced `.startsWith('$2')` with full 60-char bcrypt regex (`BCRYPT_HASH_RE`) across `save()`, `findOneAndUpdate()`, and `updateOne()`; implemented `opts.upsert` in `findOneAndUpdate()` inside the transaction so new scanners (`DEV-002` / unseeded DB) register cleanly.
+  - `backend/models/index.js`: moved `await sequelize.sync()` ahead of raw `ALTER TABLE`/`UPDATE` migrations in `syncModels()` so fresh empty PostgreSQL databases boot cleanly.
+  - `backend/utils/rateLimit.js`: keyed `trackingLimiter` by IP only, added per-IP cap (`ipMax: 40`) to `loginLimiter`, and bounded `rateLimitBuckets` to `5000` keys with O(1) oldest-key eviction and 60s expiry sweeps.
+  - `backend/utils/cors.js`, `backend/utils/publicApiUrl.js`, `backend/server.js`: removed public IP, third-party wildcard tunnel/Vercel, and unconditional non-production CORS fallbacks (retaining `STATIC_ORIGINS`, `CORS_ORIGIN`/`CORS_ORIGINS`, `PUBLIC_API_URL` origin, localhost, and RFC1918 private LAN IPs); ignored `x-forwarded-host`/`x-forwarded-proto` unless `TRUST_PROXY=1` and validated host format; set `Cache-Control: no-store` on `/api/config` and stripped TURN credentials from unauthenticated `iceServers`.
+  - **Regression tests:** added 5 security/RBAC/ModelWrapper/rateLimit/CORS tests in `backend/test/securityRepairs.test.js`.
+- **Data / configuration impact:** None (no schema migrations, `.env` edits, or live DB mutations). Note: if you access the backend from a custom preview/tunnel browser origin outside localhost/LAN/`https://digipath-zeta.vercel.app`, list it in `CORS_ORIGINS` (or `PUBLIC_API_URL`) in `backend/.env`.
+- **Backup / recovery evidence:** Local checkout only; no live DB or Pi deployment changes.
+- **Validation:**
+  - Backend non-DB unit tests (`node --test` on 12 unit test files): **69/69 passed** (`1.20s`).
+  - Dashboard tests (`npm --prefix dashboard test`): **150/150 passed** (`5.59s`).
+  - Dashboard production build (`npm --prefix dashboard run build`): **passed** (`1.61s`).
+  - `git diff --check`: **exited 0**.
+  - Limits: PostgreSQL-backed integration tests (`backend/test/*.integration.test.js`) and live tunnel/browser runtime testing were not run.
+- **Publication / deployment:** Local checkout only; no commit, push, or deployment.
+- **Rollback:** Revert the listed backend and dashboard files on `main`.
+- **Outstanding / next action:** Ready for Batch 3 (Performance, Reports & Cleanup: #11, #13, #14, #17, #18, #19, #20).
+
 ## [2026-12-02] — Batch 1: Fix Figure 5 workflow compliance blockers (backend + dashboard)
 
 - **Type / state:** FIX / LOCAL on `main` based on `5da7dea` (uncommitted local checkout).

@@ -12,17 +12,20 @@ const revokeUserSession = (id) => require('../ws/realtimeHub').getRealtimeHub()?
 const adminOnly = allowRoles('Admin');
 const approvalRoles = allowRoles('Admin', 'Mayor');
 
-const normalizeUserPayload = (body, { isUpdate = false } = {}) => {
-  const payload = {
-    ...body,
-    username: normalizeText(body.username),
-    password: normalizeText(body.password),
-    fname: normalizeText(body.fname),
-    lname: normalizeText(body.lname),
-    mname: normalizeText(body.mname),
-    role: normalizeText(body.role),
-    officeId: normalizeText(body.officeId),
-  };
+const USER_FIELDS = ['username', 'password', 'fname', 'lname', 'mname', 'role', 'officeId', 'contact', 'email'];
+
+const normalizeUserPayload = (body, { isUpdate = false, allowedFields = USER_FIELDS } = {}) => {
+  const source = body && typeof body === 'object' ? body : {};
+  const payload = {};
+  for (const key of allowedFields) {
+    if (source[key] === undefined) continue;
+    if (source[key] !== null && typeof source[key] !== 'string') {
+      const error = new Error(`Invalid ${key} value.`);
+      error.status = 400;
+      throw error;
+    }
+    payload[key] = source[key] === null ? '' : (key === 'password' ? source[key] : normalizeText(source[key]));
+  }
 
   if (isUpdate && !payload.password) {
     delete payload.password;
@@ -48,10 +51,7 @@ router.get('/', approvalRoles, asyncHandler(async (req, res) => {
 
 router.put('/me/profile', asyncHandler(async (req, res) => {
   const allowedFields = ['username', 'fname', 'lname', 'mname', 'password'];
-  const body = Object.fromEntries(
-    Object.entries(req.body || {}).filter(([key]) => allowedFields.includes(key)),
-  );
-  const payload = normalizeUserPayload(body, { isUpdate: true });
+  const payload = normalizeUserPayload(req.body, { isUpdate: true, allowedFields });
 
   if (!payload.fname || !payload.lname || !payload.username) {
     return res.status(400).json({ message: 'First name, last name, and username are required.' });
@@ -79,34 +79,37 @@ router.put('/me/profile', asyncHandler(async (req, res) => {
 
 router.post('/', adminOnly, asyncHandler(async (req, res) => {
   const payload = normalizeUserPayload(req.body);
-  requireFields(payload, ['username', 'password', 'fname', 'lname', 'role']);
+  requireFields(payload, ['username', 'password', 'fname', 'lname', 'role', 'officeId']);
 
   if (payload.password.length < 6) {
     return res.status(400).json({ message: 'Password must be at least 6 characters long' });
   }
 
-  const existingUser = await User.findOne({ username: payload.username }).lean();
-  if (existingUser) {
-    return res.status(409).json({ message: 'Username is already taken' });
-  }
+  const user = await withModelTransaction(UserModel, async () => {
+    const existingUser = await User.findOne({ username: payload.username }).lean();
+    if (existingUser) {
+      const error = new Error('Username is already taken'); error.status = 409; throw error;
+    }
 
-  const [offices, existingUsers] = await Promise.all([
-    Office.find().lean(),
-    User.find().lean(),
-  ]);
-  const roleError = validateRoleAssignment({
-    role: payload.role,
-    officeId: payload.officeId,
-    offices,
-    users: existingUsers,
+    const [offices, existingUsers] = await Promise.all([
+      Office.find().lean(),
+      User.find().lean(),
+    ]);
+    const roleError = validateRoleAssignment({
+      role: payload.role,
+      officeId: payload.officeId,
+      offices,
+      users: existingUsers,
+    });
+    if (roleError) {
+      const error = new Error(roleError); error.status = 400; throw error;
+    }
+
+    const created = new User({ ...payload, id: generateId('USR') });
+    await created.save();
+    await createLogEntry(req, 'user_created', `Created user account: ${created.username}`, created.id);
+    return created;
   });
-  if (roleError) {
-    return res.status(400).json({ message: roleError });
-  }
-
-  const user = new User({ ...payload, id: payload.id || generateId('USR') });
-  await user.save();
-  await createLogEntry(req, 'user_created', `Created user account: ${user.username}`, user.id);
   broadcastDataInvalidate(['users', 'logs']);
   res.json(stripPassword(user));
 }));
@@ -118,39 +121,47 @@ router.put('/:id', adminOnly, asyncHandler(async (req, res) => {
     return res.status(400).json({ message: 'Password must be at least 6 characters long' });
   }
 
-  if (payload.username) {
-    const existingUser = await User.findOne({ username: payload.username, id: { $ne: req.params.id } }).lean();
-    if (existingUser) {
-      return res.status(409).json({ message: 'Username is already taken' });
-    }
-  }
-
-  if (payload.role || payload.officeId) {
-    const currentUser = await User.findOne({ id: req.params.id }).lean();
+  const user = await withModelTransaction(UserModel, async (transaction) => {
+    const currentUser = await User.findOne({ id: req.params.id }).forUpdate().lean();
     if (!currentUser) {
-      return res.status(404).json({ message: 'User not found' });
+      const error = new Error('User not found'); error.status = 404; throw error;
     }
 
-    const [offices, existingUsers] = await Promise.all([
-      Office.find().lean(),
-      User.find().lean(),
-    ]);
-    const roleError = validateRoleAssignment({
-      role: payload.role || currentUser.role,
-      officeId: payload.officeId || currentUser.officeId,
-      offices,
-      users: existingUsers,
-      excludeUserId: req.params.id,
-    });
-    if (roleError) {
-      return res.status(400).json({ message: roleError });
+    if (payload.username) {
+      const existingUser = await User.findOne({ username: payload.username, id: { $ne: req.params.id } }).lean();
+      if (existingUser) {
+        const error = new Error('Username is already taken'); error.status = 409; throw error;
+      }
     }
-  }
 
-  const user = await updateAccount(req.params.id, payload);
-  if (!user) return res.status(404).json({ message: 'User not found' });
+    if (payload.role !== undefined || payload.officeId !== undefined) {
+      const nextRole = payload.role !== undefined ? payload.role : currentUser.role;
+      const nextOfficeId = payload.officeId !== undefined ? payload.officeId : currentUser.officeId;
+      if (!nextOfficeId) {
+        const error = new Error('An office assignment is required.'); error.status = 400; throw error;
+      }
+      const [offices, existingUsers] = await Promise.all([
+        Office.find().lean(),
+        User.find().lean(),
+      ]);
+      const roleError = validateRoleAssignment({
+        role: nextRole,
+        officeId: nextOfficeId,
+        offices,
+        users: existingUsers,
+        excludeUserId: req.params.id,
+      });
+      if (roleError) {
+        const error = new Error(roleError); error.status = 400; throw error;
+      }
+    }
+
+    const updated = await User.findOneAndUpdate({ id: req.params.id }, payload, updateOptions);
+    if (updated && payload.password) await LoginSessionModel.destroy({ where: { userId: req.params.id }, transaction });
+    await createLogEntry(req, 'user_updated', `Updated user account: ${updated.username}`, updated.id);
+    return updated;
+  });
   revokeUserSession(user.id);
-  await createLogEntry(req, 'user_updated', `Updated user account: ${user.username}`, user.id);
   broadcastDataInvalidate(['users', 'logs']);
   res.json(stripPassword(user));
 }));

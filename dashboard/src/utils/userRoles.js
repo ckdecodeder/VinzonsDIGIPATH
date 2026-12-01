@@ -55,7 +55,7 @@ export const getAvailableRoles = ({
 
   if (excludeUserId) {
     const editingUser = users.find((user) => user.id === excludeUserId);
-    if (editingUser?.role && !roles.includes(editingUser.role)) {
+    if (editingUser?.role && editingUser.officeId === officeId && !roles.includes(editingUser.role)) {
       roles.unshift(editingUser.role);
     }
   }

@@ -68,13 +68,13 @@ const startServer = async () => {
   app.get('/api/config', (req, res) => {
     const publicRoot = getPublicApiUrl(req).replace(/\/$/, '');
     const apiUrl = publicRoot.endsWith('/api') ? publicRoot : `${publicRoot}/api`;
-    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
       apiUrl,
       wsUrl: apiUrl.replace(/\/api\/?$/, '').replace(/^http:/, 'ws:').replace(/^https:/, 'wss:') + '/ws',
       previewMode: 'jpeg-ws',
-      iceServers: parseIceServers(),
+      iceServers: parseIceServers().filter((server) => !server?.username && !server?.credential),
     });
   });
 
