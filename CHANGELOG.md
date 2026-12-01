@@ -37,6 +37,34 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-12-01] - Fix httpSMS DITO SIM1 max_send_attempts policy mismatch
+
+- **Type / state:** CONFIG / DEPLOYED (external httpSMS phone setting; no application code or database changes).
+- **Author / time:** Antigravity; 2026-12-01 Asia/Manila
+- **Request / reason:** Diagnose why SMS messages were failing after switching to DITO `SIM1` and fix the root cause.
+- **Branch / revision:** `main` based on `c0e7fb9`.
+- **Changes / files:** Updated `max_send_attempts` from `2` to `1` on the registered DITO `SIM1` phone via `PUT https://api.httpsms.com/v1/phones` while preserving `sim: "SIM1"`, `messages_per_minute: 10`, `message_expiration_seconds: 600`, and the existing FCM token. Updated only this changelog locally.
+- **Data / configuration impact:** External httpSMS phone setting updated (`max_send_attempts: 2 -> 1`). Local PostgreSQL `sender_sms_outbox` rows were read-only inspected and not auto-requeued.
+- **Backup / recovery evidence:** Prior setting was `max_send_attempts: 2`; revert in httpSMS Settings → Phones if needed.
+- **Validation:** Read-only `sender_sms_outbox` inspection confirmed all 4 recent `SIM1` rows failed at preflight with `"Set the httpSMS phone maximum send attempts to 1 before enabling DigiPath."`. Read-only `GET /v1/phones` before and after `PUT /v1/phones` (`HTTP 200`, `"phone updated successfully"`) verified `sim: "SIM1"`, `max_send_attempts: 1`, `messages_per_minute: 10`, `message_expiration_seconds: 600`, and `sameFcm: true`. No live SMS was submitted by this fix.
+- **Publication / deployment:** Applied live to the httpSMS phone profile; no backend restart, commit, or push required.
+- **Rollback:** Set `max_send_attempts` back to `2` in httpSMS Settings → Phones (note DigiPath intentionally blocks sending unless it is `1`).
+- **Outstanding / next action:** Click **Requeue** on a failed SMS in Document Details or register a new test document to verify live DITO `SIM1` handset delivery.
+
+## [2026-12-01] - Update dedicated local SMS sender to DITO SIM1
+
+- **Type / state:** CONFIG / LOCAL on `main` based on `c0e7fb9` (ignored local `backend/.env` only; no tracked application, schema, or deployment changes).
+- **Author / time:** Antigravity; 2026-12-01 Asia/Manila
+- **Request / reason:** Switch the dedicated httpSMS sender configuration to the user's DITO SIM on `SIM1`.
+- **Branch / revision:** `main` based on `c0e7fb9`.
+- **Changes / files:** Updated `HTTPSMS_FROM_NUMBER` (normalized E.164 format) and retained `HTTPSMS_SIM=SIM1` in ignored local `backend/.env` (contents omitted per privacy rule).
+- **Data / configuration impact:** Ignored local `backend/.env` sender number changed; no database, schema, or tracked source changes.
+- **Backup / recovery evidence:** Local `.env` edit only; restore the previous `HTTPSMS_FROM_NUMBER` in `backend/.env` and restart the backend to roll back.
+- **Validation:** Verified `getSmsConfig` parses the updated `backend/.env` as enabled/ready on `SIM1` and `node --test backend/test/httpSms.test.js` passed (`10/10`). Live httpSMS `/phones` registration, backend restart, and handset SMS delivery were not run.
+- **Publication / deployment:** Local ignored config only; no commit, push, or deployment.
+- **Rollback:** Restore the prior `HTTPSMS_FROM_NUMBER` / `HTTPSMS_SIM` values in `backend/.env` and restart the backend.
+- **Outstanding / next action:** Restart the running backend server so it loads the new `backend/.env`, and ensure the DITO number is registered under `SIM1` in httpSMS with Max Send Attempts = `1` and outgoing enabled.
+
 ## [2026-12-01] - Fix remaining Figure 5 compliance gaps and remove dead workflow code
 
 - **Type / state:** FIX / LOCAL on `main` based on `c0e7fb9` (uncommitted).
