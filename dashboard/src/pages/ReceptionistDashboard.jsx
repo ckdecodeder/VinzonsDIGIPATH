@@ -104,7 +104,7 @@ const ReceptionistDashboard = ({
     transmissions.some(t => t.documentId === doc.id && t.toOfficeId === currentUser.officeId && !t.receivedBy)
     || (localReceiptPending(doc) && doc.currentOfficeId === currentUser.officeId)
   );
-  const officeDeliveries = currentUser?.officeId ? documents.filter(d => d.documentDirection === 'Outgoing'
+  const officeDeliveries = (currentUser?.officeId ? documents.filter(d => d.documentDirection === 'Outgoing'
     && getWorkflowStatus(d) !== 'Archived'
     && getWorkflowStatus(d) !== 'Completed'
     && (isAwaitingOfficeReceipt(d) || (
@@ -112,7 +112,10 @@ const ReceptionistDashboard = ({
       && getWorkflowStatus(d) !== 'In Transit'
       && !(d.sendHistory || []).some(e => e.active)
       && !transmissions.some(t => t.documentId === d.id && !t.receivedBy)
-    ))) : [];
+    ))) : [])
+    .sort((a, b) => Number(isAwaitingOfficeReceipt(b)) - Number(isAwaitingOfficeReceipt(a))
+      || compareOldest(a, b, ['createdAt', 'dateReceived', 'updatedAt']));
+  const awaitingOfficeReceiptCount = officeDeliveries.filter(isAwaitingOfficeReceipt).length;
   const openIncoming = (filter) => {
     setIncomingFilter(filter);
     setActiveTab('incoming');
@@ -266,18 +269,6 @@ const ReceptionistDashboard = ({
         </div>
       </div>
 
-      {rejectedDocs.length > 0 && <section className="card archive-review">
-        <h3>Corrections awaiting Reception ({rejectedDocs.length})</h3>
-        {rejectedDocs.map(doc => <button type="button" className="attachment-link" key={doc.id} onClick={() => openDocumentInterface(doc)}>{doc.trackingNumber} · {doc.subject}</button>)}
-      </section>}
-      {officeDeliveries.length > 0 && <section className="card archive-review">
-        <h3>Office deliveries for your office ({officeDeliveries.length})</h3>
-        {officeDeliveries.map(doc => (
-          <button type="button" className="attachment-link" key={doc.id} onClick={() => openDocumentInterface(doc)}>
-            {doc.trackingNumber} · {doc.subject} · {isAwaitingOfficeReceipt(doc) ? 'Awaiting receipt' : 'Held at office'}
-          </button>
-        ))}
-      </section>}
       <div className="receptionist-hero">
         <button
           type="button"
@@ -317,10 +308,45 @@ const ReceptionistDashboard = ({
         </div>
       </div>
 
+      {(rejectedDocs.length > 0 || awaitingOfficeReceiptCount > 0) && (
+        <div className="receptionist-notices">
+          {rejectedDocs.length > 0 && (
+            <section className="card archive-review">
+              <div className="card-header" style={{ marginBottom: 0 }}>
+                <h3 className="card-title">Corrections awaiting Reception ({rejectedDocs.length})</h3>
+              </div>
+              <div className="receptionist-notice-chips">
+                {rejectedDocs.map(doc => (
+                  <button type="button" className="attachment-link" key={doc.id} onClick={() => openDocumentInterface(doc)}>
+                    {doc.trackingNumber} · {doc.subject}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+          {awaitingOfficeReceiptCount > 0 && (
+            <section className="card receptionist-delivery-banner">
+              <div>
+                <strong>{awaitingOfficeReceiptCount} office {awaitingOfficeReceiptCount === 1 ? 'delivery' : 'deliveries'} awaiting your receipt</strong>
+                <p>Confirm receipt so these outgoing documents can continue routing or be completed.</p>
+              </div>
+              <button type="button" className="btn btn-sm btn-secondary" onClick={() => setActiveTab('office-deliveries')}>
+                Review deliveries
+              </button>
+            </section>
+          )}
+        </div>
+      )}
+
       <div className="tab-bar receptionist-tabs">
         <button type="button" className={`tab-btn ${activeTab === 'overview' ? 'active' : ''}`} onClick={() => setActiveTab('overview')}>Overview</button>
         <button type="button" className={`tab-btn ${activeTab === 'incoming' ? 'active' : ''}`} onClick={() => openIncoming('All')}>Incoming Docs</button>
         <button type="button" className={`tab-btn ${activeTab === 'routing' ? 'active' : ''}`} onClick={() => setActiveTab('routing')}>Pending workflow</button>
+        {officeDeliveries.length > 0 && (
+          <button type="button" className={`tab-btn ${activeTab === 'office-deliveries' ? 'active' : ''}`} onClick={() => setActiveTab('office-deliveries')}>
+            Office Deliveries ({officeDeliveries.length})
+          </button>
+        )}
       </div>
 
       <div className="receptionist-dashboard-body">
@@ -527,6 +553,71 @@ const ReceptionistDashboard = ({
                       <CheckCircle2 size={24} />
                       <h3>No pending documents</h3>
                       <p>Completed documents are hidden from this view.</p>
+                    </div>
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {activeTab === 'office-deliveries' && (
+        <div className="receptionist-tab-panel table-container">
+          <div className="card-header">
+            <h2 className="card-title">Office deliveries for your office ({officeDeliveries.length})</h2>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Tracking #</th>
+                <th>Subject</th>
+                <th>Delivery Status</th>
+                <th>Sender</th>
+                <th>Date Received</th>
+                <th>Workflow Note</th>
+              </tr>
+            </thead>
+            <tbody>
+              {officeDeliveries.map(doc => {
+                const awaiting = isAwaitingOfficeReceipt(doc);
+                return (
+                  <tr
+                    key={doc.id}
+                    className="clickable-row"
+                    onClick={() => openDocumentInterface(doc)}
+                    title="Open document details"
+                  >
+                    <td><span className="td-mono">{doc.trackingNumber}</span></td>
+                    <td className="td-primary">
+                      {doc.subject || '—'}{' '}
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        aria-label={`Open ${doc.subject || doc.trackingNumber || 'document'}`}
+                        onClick={(event) => { event.stopPropagation(); openDocumentInterface(doc); }}
+                      >
+                        Open
+                      </button>
+                    </td>
+                    <td>
+                      <span className={`status-badge ${awaiting ? 'status-in-transit' : 'status-received'}`}>
+                        {awaiting ? 'Awaiting receipt' : 'Held at office'}
+                      </span>
+                    </td>
+                    <td style={{ fontSize: '0.8rem' }}>{doc.senderName || '—'}</td>
+                    <td style={{ color: 'var(--text-muted)' }}>{manilaDate(doc.dateReceived || '') || '—'}</td>
+                    <td><span className="workflow-explanation">{getDocumentPendingReason(doc)}</span></td>
+                  </tr>
+                );
+              })}
+              {!officeDeliveries.length && (
+                <tr>
+                  <td colSpan="6">
+                    <div className="empty-state">
+                      <CheckCircle2 size={24} />
+                      <h3>No office deliveries</h3>
+                      <p>No active outgoing office deliveries are waiting for your office.</p>
                     </div>
                   </td>
                 </tr>

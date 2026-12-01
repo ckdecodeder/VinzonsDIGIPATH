@@ -9876,3 +9876,35 @@ textarea:focus-visible, [role="button"]:focus-visible, [data-form-error]:focus {
   margin-inline-start: 0.5em;
   font-weight: 600;
 }
+
+
+.receptionist-notices {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.receptionist-notices .archive-review {
+  margin-bottom: 0;
+}
+
+.receptionist-notice-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.receptionist-delivery-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 0.85rem 1.15rem;
+  margin-bottom: 0;
+}
+
+.receptionist-delivery-banner p {
+  margin: 0.15rem 0 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}

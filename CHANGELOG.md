@@ -37,6 +37,12 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-12-01] - Move Receptionist office deliveries into a dedicated tab and compact urgent notice
+
+- **Type / state:** FIX / LOCAL on `main` based on `c535765` (uncommitted).
+- **Changes / files:** `dashboard/src/pages/ReceptionistDashboard.jsx` & `dashboard/src/index.css` — restored `Quick Scan Intake` and the 4 stat cards to the top of Receptionist Dashboard, moved `Office deliveries for your office ({officeDeliveries.length})` out of the vertical pill stack above the hero into a dedicated `Office Deliveries (N)` tab with a full scannable table sorted `Awaiting receipt` first, added a compact single-row notice below the hero only when deliveries are actively awaiting receipt, and placed `Corrections awaiting Reception` below the hero in a compact wrapping chip row.
+- **Validation:** `node --test dashboard/src/utils/documentQueue.test.js` passed (`14/14`), dashboard production `vite build` passed, and `git diff --check` exited `0`. No backend, data, config, commit, push, or deployment changes. Revert `ReceptionistDashboard.jsx` and the appended `.receptionist-notices`/`.receptionist-delivery-banner` CSS block in `dashboard/src/index.css` to roll back.
+
 ## [2026-12-01] - Fix SMS workflow events, outbox consistency, dashboard loading, and broken SMS tests
 
 - **Type / state:** FIX / LOCAL on `main` based on `c535765` (uncommitted).
