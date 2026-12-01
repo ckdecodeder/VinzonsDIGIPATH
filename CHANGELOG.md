@@ -37,6 +37,20 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-12-01] - Enable SMS notification opt-in for Office document sends
+
+- **Type / state:** FIX / LOCAL on `main` based on `c0e7fb9` (uncommitted).
+- **Author / time:** Antigravity; 2026-12-01 Asia/Manila
+- **Request / reason:** Office-created Outgoing documents showed `SMS Updates: Disabled` even when a contact number was entered because `DocumentList.jsx` defaulted `notifySender` to `false` and hid the SMS checkbox for `Office` users.
+- **Branch / revision:** `main` based on `c0e7fb9` (local checkout only).
+- **Changes / files:** `dashboard/src/pages/DocumentList.jsx` — changed `notifySender: !isOfficeUser` (L113) to `notifySender: true` and `showNotifySender={!isOfficeUser}` (L1587) to `showNotifySender` so Office users can opt in/out of SMS updates on both create and edit just like Admin and Receptionist.
+- **Data / configuration impact:** None (existing documents can be opted in via Edit).
+- **Backup / recovery evidence:** Not applicable.
+- **Validation:** `npm --prefix dashboard test` passed (`143/143`), `npm --prefix dashboard run build` passed (`3.12s`), `git diff --check -- dashboard/src/pages/DocumentList.jsx` exited `0`; read-only PostgreSQL check confirmed all 3 Office Outgoing documents created earlier today had `notifySender: false, senderNotificationChannels: []` while Incoming documents had `['sms']`.
+- **Publication / deployment:** Local checkout only; no commit, push, or deployment.
+- **Rollback:** Revert lines 113 and 1587 in `dashboard/src/pages/DocumentList.jsx`.
+- **Outstanding / next action:** Reload the dashboard so Office accounts load the updated bundle; existing Office records can enable SMS via Edit.
+
 ## [2026-12-01] - Fix httpSMS DITO SIM1 max_send_attempts policy mismatch
 
 - **Type / state:** CONFIG / DEPLOYED (external httpSMS phone setting; no application code or database changes).

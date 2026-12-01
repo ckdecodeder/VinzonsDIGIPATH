@@ -110,7 +110,7 @@ const DocumentList = ({
         : '',
       senderContact: '',
       senderEmail: '',
-      notifySender: !isOfficeUser,
+      notifySender: true,
       senderNotificationConsent: true,
       senderNotificationChannels: ['sms'],
       remarks: '',
@@ -1584,7 +1584,7 @@ const DocumentList = ({
                   offices={offices} origin={currentUser?.officeId || formData.currentOfficeId} mayor={mayorsOfficeId}
                   documentTypes={documentTypes} isOtherType={requiresOtherDocumentType}
                   internal={isInternalEditing} chooseDirection={currentRole === 'admin'}
-                  edit={Boolean(editDoc)} showNotifySender={!isOfficeUser}
+                  edit={Boolean(editDoc)} showNotifySender
                   onChange={(field, value) => {
                     setFormData(prev => ({ ...prev, [field]: value }));
                     setDocumentFormErrors(prev => clearFieldError(prev, field));
