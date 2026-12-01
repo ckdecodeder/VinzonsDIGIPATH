@@ -121,7 +121,16 @@ AUTO_CROP_REQUIRE_BRIGHT = os.environ.get("DIGIPATH_AUTO_CROP_REQUIRE_BRIGHT", "
 # Soft preference — hard-reject only when paper is darker than background.
 AUTO_CROP_MIN_CONTRAST = max(0.0, float(os.environ.get("DIGIPATH_AUTO_CROP_MIN_CONTRAST", "8")))
 AUTO_CROP_MIN_SCORE = max(0.0, float(os.environ.get("DIGIPATH_AUTO_CROP_MIN_SCORE", "2.2")))
-# HSV gates (0-255): paper must be low-saturation (white/gray) and reasonably bright.
+# Full-color mode (default ON): uses Lab color separation from the scanner tray so
+# full-color A4 pages and colored borders crop to the outer sheet edges.
+AUTO_CROP_ALLOW_COLOR = os.environ.get("DIGIPATH_AUTO_CROP_ALLOW_COLOR", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
+AUTO_CROP_MIN_COLOR_DIST = max(8.0, float(os.environ.get("DIGIPATH_AUTO_CROP_MIN_COLOR_DIST", "18")))
+# Legacy white-only HSV gates (used only when DIGIPATH_AUTO_CROP_ALLOW_COLOR=0).
 AUTO_CROP_MAX_SATURATION = max(10.0, min(255.0, float(os.environ.get("DIGIPATH_AUTO_CROP_MAX_SATURATION", "70"))))
 AUTO_CROP_MIN_PAPER_VALUE = max(0.0, min(255.0, float(os.environ.get("DIGIPATH_AUTO_CROP_MIN_PAPER_VALUE", "160"))))
 AUTO_CROP_SIZE_LOCK = os.environ.get("DIGIPATH_AUTO_CROP_SIZE_LOCK", "1").strip().lower() not in (
@@ -903,21 +912,33 @@ def _quad_from_contour(contour, image_area: float):
     if perimeter <= 0:
         return None
 
+    # A physical sheet is convex; taking its hull bridges small shadow/text dents on the edge.
+    hull = cv2.convexHull(contour)
+    hull_area = float(cv2.contourArea(hull))
+    hull_perimeter = cv2.arcLength(hull, True)
+    use_hull = hull_area > 0 and (hull_area / max(1.0, area)) <= 1.15 and (hull_area / image_area) <= AUTO_CROP_MAX_AREA
+
     polygon = None
     used_min_area_rect = False
-    for eps in (0.015, 0.02, 0.028, 0.04):
-        approx = cv2.approxPolyDP(contour, eps * perimeter, True)
-        if len(approx) == 4 and cv2.isContourConvex(approx):
-            polygon = approx.reshape(4, 2).astype(np.float32)
+    for shape, perim in ((contour, perimeter), *(([(hull, hull_perimeter)] if use_hull else []))):
+        if perim <= 0:
+            continue
+        for eps in (0.015, 0.02, 0.028, 0.04, 0.05):
+            approx = cv2.approxPolyDP(shape, eps * perim, True)
+            if len(approx) == 4 and cv2.isContourConvex(approx):
+                polygon = approx.reshape(4, 2).astype(np.float32)
+                break
+        if polygon is not None:
             break
     if polygon is None:
-        # Near-rectangle fallback — only for mid-sized blobs (not whole-room edges).
-        if area_ratio > 0.70:
+        # Allow full-height A4 sheets (72-86% of 16:9 frame) to use minAreaRect when a corner is slightly rounded.
+        if area_ratio > AUTO_CROP_MAX_AREA:
             return None
-        rect = cv2.minAreaRect(contour)
+        target_shape = hull if use_hull else contour
+        rect = cv2.minAreaRect(target_shape)
         box = cv2.boxPoints(rect).astype(np.float32)
         rect_area = max(1.0, float(abs(rect[1][0] * rect[1][1])))
-        if area / rect_area < 0.80:
+        if (hull_area if use_hull else area) / rect_area < 0.80:
             return None
         polygon = box
         used_min_area_rect = True
@@ -955,22 +976,47 @@ def _quad_from_contour(contour, image_area: float):
     }
 
 
-def _paper_brightness_score(gray_small, quad) -> float:
-    """Prefer bright paper interiors vs darker desk/room background."""
+def _paper_brightness_score(gray_small, quad, lab_small=None) -> float:
+    """Score document separation from the scanner tray (supports both white and full-color A4)."""
     mask = np.zeros(gray_small.shape, dtype=np.uint8)
     cv2.fillConvexPoly(mask, np.round(quad).astype(np.int32), 255)
-    inside = gray_small[mask > 0]
-    if inside.size < 80:
+    inside_mask = mask > 0
+    inside_count = int(np.count_nonzero(inside_mask))
+    if inside_count < 80:
         return 0.0
+    coverage = float(inside_count) / float(max(1, gray_small.size))
+    outside_mask = ~inside_mask
+    outside_count = int(gray_small.size - inside_count)
+    # Near-full-frame "paper" (room walls / scanner housing) — hard reject.
+    if coverage > AUTO_CROP_MAX_AREA or outside_count < max(80, int(gray_small.size * 0.06)):
+        return 0.0
+
+    if AUTO_CROP_ALLOW_COLOR and lab_small is not None:
+        lab_f = lab_small.astype(np.float32)
+        mean_in = np.mean(lab_f[inside_mask], axis=0)
+        mean_out = np.mean(lab_f[outside_mask], axis=0)
+        region_dist = float(np.linalg.norm(mean_in - mean_out))
+
+        # Also compare the sheet's outer rim (handles colored borders) against the tray right outside it.
+        edge_dist = region_dist
+        if hasattr(cv2, "dilate") and hasattr(cv2, "erode"):
+            ring_kernel = np.ones((17, 17), dtype=np.uint8)
+            outer_ring = (cv2.dilate(mask, ring_kernel) > 0) & outside_mask
+            inner_rim = inside_mask & (cv2.erode(mask, ring_kernel) == 0)
+            if int(np.count_nonzero(outer_ring)) >= 80 and int(np.count_nonzero(inner_rim)) >= 80:
+                edge_dist = float(
+                    np.linalg.norm(np.mean(lab_f[inner_rim], axis=0) - np.mean(lab_f[outer_ring], axis=0))
+                )
+        sep = max(region_dist, edge_dist)
+        if sep < AUTO_CROP_MIN_COLOR_DIST:
+            return 0.0
+        return min(255.0, max(1.0, sep * 2.2))
+
+    inside = gray_small[inside_mask]
+    outside = gray_small[outside_mask]
     mean_in = float(np.mean(inside))
-    outside = gray_small[mask == 0]
-    coverage = float(inside.size) / float(max(1, gray_small.size))
-    # Near-full-frame "paper" (room walls) — hard reject.
-    if coverage > AUTO_CROP_MAX_AREA or outside.size < max(80, int(gray_small.size * 0.06)):
-        return 0.0
     mean_out = float(np.mean(outside))
     contrast = mean_in - mean_out
-    # Hard reject only if the region is darker than its surroundings (not paper).
     if contrast < -8.0:
         return 0.0
     if AUTO_CROP_REQUIRE_BRIGHT and mean_in < AUTO_CROP_MIN_BRIGHTNESS and contrast < AUTO_CROP_MIN_CONTRAST:
@@ -984,8 +1030,8 @@ def _paper_brightness_score(gray_small, quad) -> float:
 
 
 def _paper_color_ok(hsv_small, quad) -> bool:
-    """Paper is bright and nearly colorless; wood, boards and desks are not."""
-    if hsv_small is None:
+    """In full-color mode, Lab separation gates tray vs page; HSV white gate is legacy opt-in."""
+    if AUTO_CROP_ALLOW_COLOR or hsv_small is None:
         return True
     mask = np.zeros(hsv_small.shape[:2], dtype=np.uint8)
     cv2.fillConvexPoly(mask, np.round(quad).astype(np.int32), 255)
@@ -997,6 +1043,45 @@ def _paper_color_ok(hsv_small, quad) -> bool:
     return mean_sat <= AUTO_CROP_MAX_SATURATION and mean_val >= AUTO_CROP_MIN_PAPER_VALUE
 
 
+def _quad_enclosed_by(inner_quad, outer_quad, tolerance: float = 4.0) -> bool:
+    """True when all 4 corners of inner_quad lie inside (or on) convex outer_quad."""
+    inner = np.asarray(inner_quad, dtype=np.float32).reshape(4, 2)
+    outer = np.asarray(outer_quad, dtype=np.float32).reshape(4, 2)
+    for i in range(4):
+        v0 = outer[i]
+        v1 = outer[(i + 1) % 4]
+        edge = v1 - v0
+        edge_len = float(np.hypot(edge[0], edge[1]))
+        if edge_len <= 1e-3:
+            return False
+        # Signed distance inward for clockwise TL->TR->BR->BL ordering in image coordinates.
+        cross = edge[0] * (inner[:, 1] - v0[1]) - edge[1] * (inner[:, 0] - v0[0])
+        if np.any(cross < -tolerance * edge_len):
+            return False
+    return True
+
+
+def _document_region_mask(gray, lab_small=None):
+    """Build a solid document silhouette for white, full-color, and colored-border sheets.
+
+    Combines Otsu brightness (white/bright sheets separated from walls by the dark tray gap)
+    with Lab chroma (colored borders & full-color sheets, even dark ones, against neutral tray/walls).
+    """
+    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    _, bright = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    mask = bright
+    if AUTO_CROP_ALLOW_COLOR and lab_small is not None:
+        ab = lab_small[:, :, 1:3].astype(np.float32) - 128.0
+        chroma = np.sqrt(ab[:, :, 0] ** 2 + ab[:, :, 1] ** 2)
+        chroma_mask = (chroma >= 16.0).astype(np.uint8) * 255
+        mask = cv2.bitwise_or(mask, chroma_mask)
+    kernel = np.ones((5, 5), dtype=np.uint8)
+    # Open first so thin glare lines never bridge across the dark tray gap into the box walls.
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel, iterations=1)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
+    return mask
+
+
 def _paper_center_score(quad, width: int, height: int) -> float:
     center = quad.mean(axis=0)
     dx = abs((center[0] / max(1.0, width)) - 0.5)
@@ -1004,29 +1089,30 @@ def _paper_center_score(quad, width: int, height: int) -> float:
     return max(0.0, 1.0 - (dx + dy) * 1.6)
 
 
-def _collect_edge_maps(gray):
-    """Fewer maps = much lower CPU on Pi (was 7 maps/frame → laggy feed)."""
+def _collect_edge_maps(gray, small_bgr=None, lab_small=None):
+    """Return (binary_map, contour_mode) pairs; color-aware and works when page touches frame top."""
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
     kernel = np.ones((5, 5), dtype=np.uint8)
-    maps = []
+    maps = [
+        # Solid silhouette finds full-height sheets (even touching y=0) with white OR colored borders.
+        (_document_region_mask(gray, lab_small), cv2.RETR_EXTERNAL),
+    ]
+    if AUTO_CROP_ALLOW_COLOR and small_bgr is not None:
+        blurred_bgr = cv2.GaussianBlur(small_bgr, (5, 5), 0)
+        b_ch, g_ch, r_ch = cv2.split(blurred_bgr)
+        color_edges = cv2.bitwise_or(cv2.Canny(b_ch, 35, 120), cv2.Canny(g_ch, 35, 120))
+        color_edges = cv2.bitwise_or(color_edges, cv2.Canny(r_ch, 35, 120))
+        color_edges = cv2.morphologyEx(color_edges, cv2.MORPH_CLOSE, kernel, iterations=2)
+        maps.append((color_edges, cv2.RETR_EXTERNAL))
     for low, high in ((30, 110), (45, 150)):
         edges = cv2.Canny(blurred, low, high)
         edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel, iterations=2)
-        maps.append(edges)
-    # Bright-paper mask helps when desk is dark
-    adaptive = cv2.adaptiveThreshold(
-        blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, -6
-    )
-    _, otsu = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    bright = cv2.bitwise_or(adaptive, otsu)
-    bright = cv2.morphologyEx(bright, cv2.MORPH_CLOSE, kernel, iterations=2)
-    bright = cv2.morphologyEx(bright, cv2.MORPH_OPEN, kernel, iterations=1)
-    maps.append(bright)
+        maps.append((edges, cv2.RETR_LIST))
     return maps
 
 
-def _detect_paper_quad_simple(gray, image_area: float, scale: float, hsv=None):
-    """Reliable fallback — largest convex 4-gon that still looks like paper."""
+def _detect_paper_quad_simple(gray, image_area: float, scale: float, hsv=None, lab=None):
+    """Reliable fallback — largest convex 4-gon that separates from the scanner tray."""
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
     edges = cv2.Canny(blurred, 45, 150)
     edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((5, 5), dtype=np.uint8), iterations=2)
@@ -1057,7 +1143,7 @@ def _detect_paper_quad_simple(gray, image_area: float, scale: float, hsv=None):
             )
             if not aspect_ok:
                 continue
-            if _paper_brightness_score(gray, ordered) <= 0:
+            if _paper_brightness_score(gray, ordered, lab_small=lab) <= 0:
                 continue
             if not _paper_color_ok(hsv, ordered):
                 continue
@@ -1068,6 +1154,22 @@ def _detect_paper_quad_simple(gray, image_area: float, scale: float, hsv=None):
     if best is None:
         return None
     return _order_paper_points(best / scale)
+
+
+def _pick_outer_document_quad(candidates: list[tuple[float, float, object]]):
+    """Select the highest-scoring quad, preferring an enclosing outer sheet over an inner border."""
+    if not candidates:
+        return None
+    candidates_sorted = sorted(candidates, key=lambda item: item[0], reverse=True)
+    best_score, best_area, best_quad = candidates_sorted[0]
+    if best_score < AUTO_CROP_MIN_SCORE:
+        return None
+    # If another valid candidate fully encloses best_quad, best_quad is an inner printed border.
+    for score, area, quad in sorted(candidates, key=lambda item: item[1], reverse=True):
+        if score >= AUTO_CROP_MIN_SCORE and area > best_area * 1.05 and _quad_enclosed_by(best_quad, quad):
+            best_score, best_area, best_quad = score, area, quad
+            break
+    return best_quad
 
 
 def _is_plausible_paper_quad(quad, frame_shape) -> bool:
@@ -1100,16 +1202,16 @@ def _detect_paper_quad(frame):
     scale = min(1.0, 960.0 / max(height, width))
     small = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else frame
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB) if AUTO_CROP_ALLOW_COLOR else None
+    hsv = None if AUTO_CROP_ALLOW_COLOR else cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
     image_area = float(small.shape[0] * small.shape[1])
     sh, sw = gray.shape[:2]
 
-    best = None
-    best_score = -1.0
+    candidates: list[tuple[float, float, object]] = []
     seen = set()
 
-    for edge_map in _collect_edge_maps(gray):
-        contours, _ = cv2.findContours(edge_map, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    for edge_map, mode in _collect_edge_maps(gray, small_bgr=small, lab_small=lab):
+        contours, _ = cv2.findContours(edge_map, mode, cv2.CHAIN_APPROX_SIMPLE)
         contours = sorted(contours, key=cv2.contourArea, reverse=True)[:40]
         for contour in contours:
             candidate = _quad_from_contour(contour, image_area)
@@ -1119,31 +1221,31 @@ def _detect_paper_quad(frame):
             if key in seen:
                 continue
             seen.add(key)
-            brightness = _paper_brightness_score(gray, candidate["quad"])
+            brightness = _paper_brightness_score(gray, candidate["quad"], lab_small=lab)
             if brightness <= 0:
                 continue
             if not _paper_color_ok(hsv, candidate["quad"]):
                 continue
             center = _paper_center_score(candidate["quad"], sw, sh)
-            aspect_bonus = 1.0 - min(abs(candidate["aspect"] - 0.77), abs(candidate["aspect"] - 1.29)) * 0.35
+            # Favor A4 (0.707 / 1.414) and US Letter (0.77 / 1.29).
+            aspect_delta = min(abs(candidate["aspect"] - t) for t in (0.707, 0.77, 1.29, 1.414))
+            aspect_bonus = 1.0 - aspect_delta * 0.35
             score = (
-                candidate["area_ratio"] * 3.2
+                candidate["area_ratio"] * 4.0
                 + candidate["rectangularity"] * 2.4
-                + (brightness / 255.0) * 2.0
+                + (brightness / 255.0) * 1.8
                 + center * 1.3
                 + max(0.0, aspect_bonus)
             )
-            if score > best_score:
-                best_score = score
-                best = candidate["quad"]
+            candidates.append((score, candidate["area"], candidate["quad"]))
 
-    if best is None or best_score < AUTO_CROP_MIN_SCORE:
-        simple = _detect_paper_quad_simple(gray, image_area, scale, hsv)
+    best = _pick_outer_document_quad(candidates)
+    if best is None:
+        simple = _detect_paper_quad_simple(gray, image_area, scale, hsv=hsv, lab=lab)
         if simple is None or not _is_plausible_paper_quad(simple, frame.shape):
             return None
-        # Re-check brightness on full-res-ish gray for the simple path too
         simple_small = (simple * scale).astype(np.float32) if scale < 1 else simple
-        if _paper_brightness_score(gray, simple_small) <= 0:
+        if _paper_brightness_score(gray, simple_small, lab_small=lab) <= 0:
             return None
         return _refine_paper_corners(frame, simple)
 
@@ -1155,19 +1257,25 @@ def _detect_paper_quad(frame):
 
 
 def _refine_paper_corners(frame, quad):
-    """Snap corners to true edges (sub-pixel) for exact crop borders."""
+    """Snap corners to true outer edges (clamped so corners never jump onto an inner border)."""
     if quad is None or not AUTO_CROP_REFINE:
         return quad
     try:
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         gray = cv2.GaussianBlur(gray, (3, 3), 0)
-        corners = np.asarray(quad, dtype=np.float32).reshape(-1, 1, 2)
-        win = max(5, min(21, int(min(frame.shape[0], frame.shape[1]) * 0.02) | 1))
+        base = np.asarray(quad, dtype=np.float32).reshape(4, 2)
+        corners = base.reshape(-1, 1, 2).copy()
+        win = max(5, min(11, int(min(frame.shape[0], frame.shape[1]) * 0.012) | 1))
         criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 40, 0.001)
         refined = cv2.cornerSubPix(gray, corners, (win, win), (-1, -1), criteria)
         refined = refined.reshape(4, 2).astype(np.float32)
         refined[:, 0] = np.clip(refined[:, 0], 0, frame.shape[1] - 1)
         refined[:, 1] = np.clip(refined[:, 1], 0, frame.shape[0] - 1)
+        # Keep any corner that tried to jump inward across a printed border.
+        max_shift = max(8.0, min(frame.shape[0], frame.shape[1]) * 0.012)
+        for i in range(4):
+            if float(np.linalg.norm(refined[i] - base[i])) > max_shift:
+                refined[i] = base[i]
         return _order_paper_points(refined)
     except Exception:
         return _order_paper_points(quad)

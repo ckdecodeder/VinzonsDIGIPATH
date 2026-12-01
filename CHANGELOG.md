@@ -37,6 +37,27 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-12-01] — Enable full-color A4 and colored-border auto-crop on Pi scanner
+
+- **Type / state:** FEATURE / LOCAL on `main` based on `83f951f` (uncommitted local checkout).
+- **Author / time:** Antigravity; 2026-12-01 21:31 Asia/Manila
+- **Request / reason:** Professor requires scanning full-colored A4 documents while still auto-cropping to the outer sheet edges even when the page has colored borders.
+- **Branch / revision:** `main` based on `83f951f`.
+- **Changes / files:**
+  - `VinzonsDIGIPATH-Pi/pi_ws_scanner.py`:
+    - Added `AUTO_CROP_ALLOW_COLOR` (default `1`) and `AUTO_CROP_MIN_COLOR_DIST` (default `18`) so full-color A4 documents work immediately without editing existing Pi `.env` files (legacy white-only HSV gate remains available via `DIGIPATH_AUTO_CROP_ALLOW_COLOR=0`).
+    - Added `_document_region_mask()` combining Otsu brightness (detects white/bright A4 sheets even when touching `y=0`, cleanly separated from the scanner's light-gray side walls by the dark tray gap) with Lab chroma (`>= 16`, merges colored borders and dark full-color sheets into one solid silhouette against neutral tray/walls) plus per-channel BGR Canny edges in `_collect_edge_maps()`.
+    - Upgraded `_quad_from_contour()` to use `cv2.convexHull` fallback (bridges small edge dents/shadows) and lifted the `0.70` `minAreaRect` area cap up to `AUTO_CROP_MAX_AREA` so full-height A4 sheets (72–86% of a 16:9 frame) are not discarded in favor of smaller inner crops.
+    - Upgraded `_paper_brightness_score()` to measure CIE Lab separation between both the document interior and its outer rim vs the surrounding tray (no longer rejects dark or saturated colors).
+    - Added `_quad_enclosed_by()` and `_pick_outer_document_quad()` so a valid outer A4 sheet always wins over an inner printed colored-border box; added A4 (`0.707`/`1.414`) to aspect scoring; clamped `_refine_paper_corners()` search window and shift so corners never jump inward across a colored border.
+  - `VinzonsDIGIPATH-Pi/test_pi_scanner.py`: added `test_full_color_a4_and_colored_border_auto_crop` verifying isoluminant full-color A4 detection, empty-tray rejection, colored-border foreground merging, and outer-sheet promotion over inner borders.
+- **Data / configuration impact:** None (`VinzonsDIGIPATH-Pi/.env` untouched).
+- **Backup / recovery evidence:** Local checkout only; no live Pi deployment yet.
+- **Validation:** `python -B -m unittest -v VinzonsDIGIPATH-Pi\test_pi_scanner.py` passed (**14/14**, `3.43s`); real OpenCV webcam frames on the Pi were not run on Windows.
+- **Publication / deployment:** Local checkout only; not yet copied to the Pi.
+- **Rollback:** Revert `VinzonsDIGIPATH-Pi/pi_ws_scanner.py` and `VinzonsDIGIPATH-Pi/test_pi_scanner.py`, or set `DIGIPATH_AUTO_CROP_ALLOW_COLOR=0` in `.env` for white-only mode.
+- **Outstanding / next action:** Copy updated `VinzonsDIGIPATH-Pi` to the Pi (your new USB hook now preserves `.env` automatically and restarts the scanner!) and test with a full-color A4 page + colored-border page.
+
 ## [2026-12-01] — Fix VinzonsDIGIPATH-Pi audit findings (security, WiFi portal, motors, WS, scripts)
 
 - **Type / state:** FIX / LOCAL on `main` based on `83f951f` (uncommitted local checkout).

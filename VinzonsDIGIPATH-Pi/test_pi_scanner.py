@@ -263,7 +263,29 @@ class WsScannerTests(unittest.TestCase):
                     stub = types.ModuleType(mod_name)
                     if mod_name == "cv2":
                         stub.COLOR_BGR2GRAY = 6
+                        stub.THRESH_BINARY = 0
+                        stub.THRESH_OTSU = 8
+                        stub.MORPH_CLOSE = 3
+                        stub.MORPH_OPEN = 2
                         stub.cvtColor = lambda img, _code: img[:, :, 0] if img.ndim == 3 else img
+                        stub.GaussianBlur = lambda img, _k, _s: img
+                        stub.bitwise_or = lambda a, b: a | b
+
+                        def _fill_rect(mask, pts, val):
+                            xs = pts[:, 0]
+                            ys = pts[:, 1]
+                            mask[int(ys.min()) : int(ys.max()) + 1, int(xs.min()) : int(xs.max()) + 1] = val
+
+                        def _otsu_stub(img, _t, maxval, _flags):
+                            lo, hi = int(img.min()), int(img.max())
+                            if hi - lo < 20:
+                                return float(hi), img * 0
+                            t = (lo + hi) / 2.0
+                            return t, ((img > t).astype(img.dtype) * maxval)
+
+                        stub.fillConvexPoly = _fill_rect
+                        stub.threshold = _otsu_stub
+                        stub.morphologyEx = lambda img, _op, _k, iterations=1: img
                     cls._stubs[mod_name] = stub
 
     def _import_scanner(self, extra_env=None):
@@ -335,6 +357,62 @@ class WsScannerTests(unittest.TestCase):
         for t in threads:
             t.join()
         self.assertFalse(active["overlap"])
+
+    def test_full_color_a4_and_colored_border_auto_crop(self):
+        if self._stubs.get("numpy") is None and "numpy" not in sys.modules:
+            self.skipTest("numpy not installed")
+        import numpy as np
+
+        scanner = self._import_scanner()
+        self.assertTrue(scanner.AUTO_CROP_ALLOW_COLOR)
+
+        # 1. Full-color A4 sheet with SAME luminance as grey tray (isoluminant red/blue) must score > 0.
+        gray = np.full((240, 320), 120, dtype=np.uint8)
+        lab_color = np.zeros((240, 320, 3), dtype=np.uint8)
+        lab_color[:, :] = (120, 128, 128)  # neutral grey tray
+        lab_color[40:200, 60:260] = (115, 195, 165)  # saturated full-color A4 (even slightly darker!)
+        quad = np.array([[60, 40], [260, 40], [260, 200], [60, 200]], dtype=np.float32)
+        self.assertGreater(scanner._paper_brightness_score(gray, quad, lab_small=lab_color), 0.0)
+        self.assertTrue(scanner._paper_color_ok(lab_color, quad))
+
+        # 2. Empty uniform tray must be rejected (score == 0.0) and region mask stays empty.
+        lab_empty = np.full((240, 320, 3), (80, 128, 128), dtype=np.uint8)
+        self.assertEqual(scanner._paper_brightness_score(gray, quad, lab_small=lab_empty), 0.0)
+        fg_empty = scanner._document_region_mask(lab_empty[:, :, 0], lab_empty)
+        self.assertEqual(int(np.count_nonzero(fg_empty)), 0)
+
+        # 3. White A4 with dark colored border: both border AND interior stay in region mask.
+        lab_bordered = np.full((240, 320, 3), (45, 128, 128), dtype=np.uint8)  # dark tray
+        lab_bordered[30:210, 50:270] = (70, 115, 175)  # colored border (high chroma!)
+        lab_bordered[50:190, 70:250] = (230, 128, 128)  # bright white interior
+        fg_bordered = scanner._document_region_mask(lab_bordered[:, :, 0], lab_bordered)
+        # Colored border pixel (40, 60) and white center (120, 160) must both be foreground; tray (5, 5) background.
+        self.assertEqual(int(fg_bordered[5, 5]), 0)
+        self.assertEqual(int(fg_bordered[40, 60]), 255)
+        self.assertEqual(int(fg_bordered[120, 160]), 255)
+
+        # 4. Outer A4 sheet quad must win over an inner printed-border quad even if inner scores higher.
+        outer_quad = np.array([[50, 30], [270, 30], [270, 210], [50, 210]], dtype=np.float32)
+        inner_quad = np.array([[70, 50], [250, 50], [250, 190], [70, 190]], dtype=np.float32)
+        self.assertTrue(scanner._quad_enclosed_by(inner_quad, outer_quad))
+        self.assertFalse(scanner._quad_enclosed_by(outer_quad, inner_quad))
+        winner = scanner._pick_outer_document_quad([
+            (6.5, 180 * 140, inner_quad),
+            (5.8, 220 * 180, outer_quad),
+        ])
+        self.assertTrue(np.array_equal(winner, outer_quad))
+
+        # 5. Exact scanner-box geometry: light-gray side walls + dark tray gap + white A4 touching y=0.
+        lab_box = np.full((180, 320, 3), (55, 128, 128), dtype=np.uint8)  # dark tray gap
+        lab_box[:, :16] = (155, 128, 128)     # light-gray left wall
+        lab_box[:, 285:305] = (155, 128, 128) # light-gray right wall
+        lab_box[:, 305:] = (20, 128, 128)     # black far-right shadow
+        lab_box[0:176, 25:270] = (185, 128, 128)  # full-height white A4 touching y=0
+        fg_box = scanner._document_region_mask(lab_box[:, :, 0], lab_box)
+        self.assertEqual(int(fg_box[90, 20]), 0)    # dark tray gap stays black (separates paper from wall)
+        self.assertEqual(int(fg_box[90, 276]), 0)   # dark tray gap on right stays black
+        self.assertEqual(int(fg_box[90, 35]), 255)  # left paper edge stays in mask
+        self.assertEqual(int(fg_box[90, 260]), 255) # right paper edge stays in mask
 
 
 if __name__ == "__main__":
