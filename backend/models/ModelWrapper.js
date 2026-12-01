@@ -52,11 +52,17 @@ const OP_MAP = {
   $iLike: Op.iLike,
 };
 
+const isPlainObject = (value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
 /**
  * Recursively translate a MongoDB filter object into a Sequelize `where` clause.
  */
 function translateFilter(filter) {
-  if (!filter || typeof filter !== 'object' || Array.isArray(filter)) return filter;
+  if (!isPlainObject(filter)) return filter;
 
   const result = {};
 

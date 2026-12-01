@@ -215,6 +215,7 @@ test('CORS rejects untrusted public origins and publicApiUrl ignores spoofed for
     assert.equal(isAllowedCorsOrigin('http://localhost:5173'), true);
     assert.equal(isAllowedCorsOrigin('http://192.168.1.50:5173'), true);
     assert.equal(isAllowedCorsOrigin('https://digipath-zeta.vercel.app'), true);
+    assert.equal(isAllowedCorsOrigin('https://vinzons-digipath.vercel.app'), true);
     assert.equal(isAllowedCorsOrigin('https://attacker.vercel.app'), false);
     assert.equal(isAllowedCorsOrigin('http://203.0.113.10:5173'), false);
     assert.equal(isAllowedCorsOrigin('https://evil.example'), false);
@@ -241,6 +242,26 @@ test('ModelWrapper keeps non-null $in values alongside null and guards non-array
   const translatedJsonb = wrapper._buildWhere({ 'timeline.userId': 'USR-001' });
   const sql = translatedJsonb[Op.and][0].val;
   assert.match(sql, /jsonb_typeof\("timeline"\) = 'array'/);
+
+  // Sequelize.where / literal expressions inside $and must pass through untouched instead of turning into column names.
+  const { Sequelize } = require('sequelize');
+  const seq = new Sequelize('postgres://localhost/test', { dialect: 'postgres', logging: false });
+  const Dummy = seq.define('Document', {
+    id: { type: Sequelize.STRING, primaryKey: true },
+    trackingNumber: { type: Sequelize.STRING },
+  }, { tableName: 'documents', timestamps: false });
+  const trackWhere = wrapper._buildWhere({
+    $and: [Sequelize.where(Sequelize.fn('lower', Sequelize.col('trackingNumber')), 'trk-2026-test')],
+  });
+  const trackSql = seq.getQueryInterface().queryGenerator.selectQuery('documents', { attributes: ['id'], where: trackWhere }, Dummy);
+  assert.match(trackSql, /lower\("trackingNumber"\) = 'trk-2026-test'/i);
+  assert.equal(trackSql.includes('"attribute"'), false);
+
+  const subWhere = wrapper._buildWhere({
+    documentId: { $in: Sequelize.literal('(SELECT "id" FROM "documents")') },
+  });
+  const subSql = seq.getQueryInterface().queryGenerator.selectQuery('archives', { attributes: ['id'], where: subWhere });
+  assert.match(subSql, /"documentId" IN \(SELECT "id" FROM "documents"\)/);
 });
 
 test('models index exposes setSmsNotify without circularly requiring utils/realtime', () => {

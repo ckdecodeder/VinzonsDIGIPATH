@@ -37,6 +37,23 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-12-02] — Hotfix: Allow production Vercel CORS origin and preserve Sequelize expressions in ModelWrapper
+
+- **Type / state:** FIX / LOCAL on `main` based on `5da7dea` (uncommitted local checkout).
+- **Author / time:** Antigravity; 2026-12-02 02:32 Asia/Manila
+- **Request / reason:** User reported browser CORS errors on `https://vinzons-digipath.vercel.app` and `SequelizeDatabaseError` (HTTP 500) on public tracking lookups after Batches 2–3.
+- **Branch / revision:** `main` based on `5da7dea`.
+- **Changes / files:**
+  - `backend/utils/cors.js`: added `'https://vinzons-digipath.vercel.app'` to `STATIC_ORIGINS` alongside `'https://digipath-zeta.vercel.app'`.
+  - `backend/models/ModelWrapper.js`: updated `translateFilter()` to pass non-plain objects (such as `Sequelize.where`, `Sequelize.literal`, `Sequelize.fn`, `Sequelize.col`) through untouched instead of iterating their internal fields as SQL column names.
+  - `backend/test/securityRepairs.test.js`: added assertions verifying `https://vinzons-digipath.vercel.app` CORS allowance and real Postgres `queryGenerator.selectQuery` SQL generation for `Sequelize.where(...)` tracking lookups and `Sequelize.literal(...)` `$in` subqueries.
+- **Data / configuration impact:** None.
+- **Backup / recovery evidence:** Local checkout only.
+- **Validation:** Backend unit tests (12 non-DB test files) **71/71 passed**; verified generated Postgres SQL for `Admin`, `Office`, and `Receptionist` scoped queries via `Sequelize` `queryGenerator`.
+- **Publication / deployment:** Local checkout only; restart `npm run dev:backend` to load the updated backend code.
+- **Rollback:** Revert `backend/utils/cors.js`, `backend/models/ModelWrapper.js`, and `backend/test/securityRepairs.test.js` on `main`.
+- **Outstanding / next action:** Restart `npm run dev:backend` and retry `https://vinzons-digipath.vercel.app` and public tracking.
+
 ## [2026-12-02] — Batch 3: Fix performance, reports, auth/double-fetch, backend cycle, and dead code cleanup
 
 - **Type / state:** FIX / LOCAL on `main` based on `5da7dea` (uncommitted local checkout).

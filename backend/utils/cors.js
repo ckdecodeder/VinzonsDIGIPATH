@@ -11,6 +11,7 @@ const STATIC_ORIGINS = new Set([
   'https://localhost',
   'http://localhost',
   'https://digipath-zeta.vercel.app',
+  'https://vinzons-digipath.vercel.app',
 ]);
 
 function extraOriginsFromEnv() {
