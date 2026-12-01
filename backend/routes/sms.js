@@ -2,7 +2,7 @@ const express = require('express');
 const { Op } = require('sequelize');
 const { protect, allowRoles } = require('../middleware/auth');
 const { asyncHandler, createLogEntry } = require('../utils/helpers');
-const { getScopedDocumentQueryWithTransmissions, isGlobalDocumentViewer } = require('../utils/documentScope');
+const { getScopedDocumentReadQuery, isGlobalDocumentViewer } = require('../utils/documentScope');
 const { parsePagination } = require('../utils/listing');
 const { serializeSms } = require('../services/smsOutbox');
 const { getSmsConfig } = require('../services/httpSms');
@@ -13,7 +13,7 @@ const createSmsRouter = ({ models = require('../models'), authenticate = protect
   const { Document, smsService } = models;
   const { DocumentModel, SmsNotificationModel } = models._sequelizeModels;
   const canAccess = async (req, id, transaction) => Boolean(await DocumentModel.findOne({
-    where: Document._buildWhere({ id, ...(await getScopedDocumentQueryWithTransmissions(req)) }), transaction,
+    where: Document._buildWhere({ id, ...getScopedDocumentReadQuery(req, DocumentModel) }), transaction,
   }));
   router.use(authenticate);
   router.get('/sms/status', allRoles, (req, res) => {
@@ -30,12 +30,12 @@ const createSmsRouter = ({ models = require('../models'), authenticate = protect
       where.documentId = req.params.id;
     } else if (!isGlobalDocumentViewer(req)) {
       const visible = await DocumentModel.findAll({
-        where: Document._buildWhere(await getScopedDocumentQueryWithTransmissions(req)), attributes: ['id'], raw: true,
+        where: Document._buildWhere(getScopedDocumentReadQuery(req, DocumentModel)), attributes: ['id'], raw: true,
       });
       where.documentId = { [Op.in]: visible.map(doc => doc.id) };
     }
     const { rows, count } = await SmsNotificationModel.findAndCountAll({ where,
-      order: [['createdAt', 'DESC'], ['id', 'DESC']], limit, offset });
+      order: [['sequence', 'DESC']], limit, offset });
     res.setHeader('Cache-Control', 'no-store');
     res.json({ items: rows.map(serializeSms), total: count, page, limit });
   });

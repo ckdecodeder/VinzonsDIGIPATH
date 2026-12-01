@@ -18,11 +18,12 @@ const getSmsConfig = (env = process.env) => {
 class SmsProviderError extends Error {
   constructor(message, retryable = false) { super(message); this.name = 'SmsProviderError'; this.retryable = retryable; }
 }
-const createHttpSmsClient = ({ fetch: fetcher = global.fetch } = {}) => {
+const createHttpSmsClient = ({ fetch: fetcher = global.fetch, phoneCacheTtlMs = 60000 } = {}) => {
+  let phoneCache = null;
   const request = async (path, config, body) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), config.timeoutMs);
-    let response;
+    let response, completed = false;
     try {
       response = await fetcher(`${ORIGIN}${path}`, {
         method: body ? 'POST' : 'GET', redirect: 'error', signal: controller.signal,
@@ -45,6 +46,7 @@ const createHttpSmsClient = ({ fetch: fetcher = global.fetch } = {}) => {
       }
       const result = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       if (result.status !== 'success' || result.data === undefined) throw new SmsProviderError('httpSMS returned an invalid response; delivery is unconfirmed.');
+      completed = true;
       return result.data;
     } catch (error) {
       if (error instanceof SmsProviderError) throw error;
@@ -53,7 +55,7 @@ const createHttpSmsClient = ({ fetch: fetcher = global.fetch } = {}) => {
         : 'httpSMS could not confirm the request. Check status before retrying.');
     } finally {
       clearTimeout(timer);
-      controller.abort();
+      if (!completed) controller.abort();
       // Never persist/log provider bodies, tokens, phone listings, or failure_reason.
       if (response?.body && !response.body.locked) await response.body.cancel().catch(() => {});
     }
@@ -69,27 +71,40 @@ const createHttpSmsClient = ({ fetch: fetcher = global.fetch } = {}) => {
       deliveredAt: states[message.status] === 'Delivered' ? message.delivered_at || null : null,
       errorMessage: ['failed', 'expired'].includes(message.status) ? 'The phone reported a sending failure or expiry. Review the message in httpSMS.' : '' };
   };
-  return {
-    async send(notification, config) {
-      if (!config.ready) throw new SmsProviderError('SMS delivery is not configured.', true);
-      // Verify server-side registration before POST; SIM choice is tied to the sender phone.
-      try {
-        const phones = await request('/phones', config);
-        const matches = Array.isArray(phones) ? phones.filter(phone => phone.phone_number === config.from) : [];
-        if (matches.length !== 1 || matches[0].sim !== config.sim) throw new SmsProviderError('The httpSMS sender/SIM registration does not match the configured phone.', true);
-        if (matches[0].max_send_attempts !== 1) throw new SmsProviderError('Set the httpSMS phone maximum send attempts to 1 before enabling DigiPath.', true);
-        const rate = Number(matches[0].messages_per_minute);
-        if (Number.isFinite(rate) && rate > 0 && (config.minIntervalMs ?? 6000) < Math.ceil(60000 / rate)) {
-          throw new SmsProviderError('Increase HTTPSMS_MIN_INTERVAL_MS to match the registered phone message rate before sending.', true);
-        }
-      } catch (error) {
-        // No POST was made, so a later manual retry is safe.
-        throw new SmsProviderError(error instanceof SmsProviderError ? error.message : 'Cannot verify the httpSMS phone.', true);
+  const verifyPhone = async (config) => {
+    if (!config.ready) throw Object.assign(new SmsProviderError('SMS delivery is not configured.', true), { preflight: true });
+    const key = `${config.apiKey}\0${config.from}\0${config.sim}\0${config.minIntervalMs ?? 6000}`;
+    if (phoneCache && Date.now() < phoneCache.expiresAt && phoneCache.key === key) return;
+    // Verify server-side registration before POST; SIM choice is tied to the sender phone.
+    try {
+      const phones = await request('/phones', config);
+      const matches = Array.isArray(phones) ? phones.filter(phone => phone.phone_number === config.from) : [];
+      if (matches.length !== 1 || matches[0].sim !== config.sim) throw new SmsProviderError('The httpSMS sender/SIM registration does not match the configured phone.', true);
+      if (matches[0].max_send_attempts !== 1) throw new SmsProviderError('Set the httpSMS phone maximum send attempts to 1 before enabling DigiPath.', true);
+      const rate = Number(matches[0].messages_per_minute);
+      if (Number.isFinite(rate) && rate > 0 && (config.minIntervalMs ?? 6000) < Math.ceil(60000 / rate)) {
+        throw new SmsProviderError('Increase HTTPSMS_MIN_INTERVAL_MS to match the registered phone message rate before sending.', true);
       }
-      const result = await request('/messages/send', config, {
-        from: config.from, to: notification.recipient, content: notification.message, request_id: notification.requestId,
-      });
-      return messageResult(result, notification, config);
+      phoneCache = { key, expiresAt: Date.now() + phoneCacheTtlMs };
+    } catch (error) {
+      phoneCache = null;
+      // No POST was made, so a later manual retry is safe.
+      throw Object.assign(new SmsProviderError(error instanceof SmsProviderError ? error.message : 'Cannot verify the httpSMS phone.', true), { preflight: true });
+    }
+  };
+  return {
+    verifyPhone,
+    async send(notification, config) {
+      await verifyPhone(config);
+      try {
+        const result = await request('/messages/send', config, {
+          from: config.from, to: notification.recipient, content: notification.message, request_id: notification.requestId,
+        });
+        return messageResult(result, notification, config);
+      } catch (error) {
+        phoneCache = null;
+        throw error;
+      }
     },
     async reconcile(notification, config) {
       if (notification.providerMessageId) {

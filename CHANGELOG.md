@@ -37,6 +37,52 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-12-01] - Fix SMS framework delays, outbox consistency, and frontend validation
+
+- **Type / state:** FIX / LOCAL on `main` based on `c0e7fb9` (uncommitted).
+- **Author / time:** Antigravity; 2026-12-01 Asia/Manila
+- **Request / reason:** Implement Batches A–C of the approved SMS framework audit & improvement plan to eliminate avoidable dispatch/status delays, double registration SMSes, and frontend validation/UI gaps while preserving all anti-duplicate safety invariants.
+- **Branch / revision:** `main` based on `c0e7fb9` (local checkout only).
+- **Changes / files:**
+  - **Backend SMS queue & dispatch:**
+    - `backend/utils/sms.js`: Added `document_completed` and `document_returned_to_sender` aliases; skipped `afterCreate` SMS for `Pending Review` `hardware_scan` drafts; resolved `timeline[0].action` via aliases/labels; added `options.skipSms` check; narrowed cancel-on-edit guard to `eligibleRecipient(previousDoc) !== recipient` so contact reformatting does not cancel queued SMSes; wired post-commit `onQueued()` wake hook via `options.transaction.afterCommit`.
+    - `backend/utils/documentHandoffs.js`, `backend/routes/documents.js`: Passed `skipSms: true` only on the 4 same-transaction auto-handoffs (`POST /scanner`, `POST /:id/register-scan`, `POST /`, `POST /:id/resubmit`) so registration/resubmission emits one SMS instead of two back-to-back texts while manual sends still emit `document_routed`; removed stale comment in `routes/documents.js`.
+    - `backend/services/httpSms.js`: Fixed keep-alive socket reuse (`if (!completed) controller.abort()` in `finally`); added `verifyPhone(config)` with 60 s TTL cache keyed by `(apiKey, from, sim, minIntervalMs)` (invalidated on any `send()`/`verifyPhone()` error) and tagged preflight failures with `preflight: true`.
+    - `backend/services/smsOutbox.js`: Added `wake(delayMs = 0)` + `dispatchPending` re-entry + `requeue()` immediate wake; skipped `Cancelled`/`Expired` head rows in `dispatchTick()` (loop up to 10); cleared `lastAttemptAt` only on `preflight: true` failures so preflight failures never stall subsequent queued rows while provider `429`/`4xx` failures still enforce `minIntervalMs` pacing; switched status polling to progressive backoff (`5 s` < 1 m, `15 s` < 5 m, `60 s` >= 5 m; `Unknown` `60 s`) on a `2500 ms` poll tick with `Promise.allSettled` batching (`limit: 5`); suppressed redundant `changed()` broadcasts on unchanged polls; added non-blocking `verifyPhone` warm-up in `start()` and `retryAfterAt` in `serializeSms`.
+    - `backend/models/index.js`, `backend/routes/sms.js`, `backend/server.js`: Added `['status', 'sequence']` index on `SmsNotificationModel`; wired `onQueued: () => smsService?.wake?.()`; aligned `routes/sms.js` Office scoping with `getScopedDocumentReadQuery` and sort order to `[['sequence', 'DESC']]`; added `SIGINT`/`SIGTERM` graceful shutdown calling `smsService.stop()`.
+  - **Frontend SMS validation & outbox UX:**
+    - `dashboard/src/utils/smsValidation.js`, `dashboard/src/utils/smsValidation.test.js`: Added shared `validateSmsContact`, `isDocumentSmsEnabled`, and `getEditNotifySenderDefault` helpers with unit tests.
+    - `dashboard/src/components/RegistrationFields.jsx`: Added `autoComplete="tel"`, `inputMode="tel"`, persistent format hint (`09XXXXXXXXX or +639XXXXXXXXX`), and `onContactBlur`.
+    - `dashboard/src/pages/DocumentList.jsx`: Used `getEditNotifySenderDefault` on Edit open and set `senderNotificationConsent: true` on SMS re-enable; added blur/submit PH mobile validation; passed `{ inlineError: true }` on Edit submit to eliminate triple error banners; used `isDocumentSmsEnabled` in Details; eliminated outbox refresh flicker (`smsLoadedDocRef`); preserved server `sequence DESC` order; added optimistic requeue UI update, `Sent:` timestamp, and live cooldown hint with single `setTimeout` refresh on earliest `retryAfterAt`.
+    - `dashboard/src/pages/ReceptionistDashboard.jsx`, `dashboard/src/components/Scanner.jsx`, `dashboard/src/App.jsx`: Added `senderContact` blur/submit validation in Intake and Scanner Step 2, `{ inlineError: true }` support in `handleEditDocument`, and an `SMS Updates` row on Scanner Step 3 Review Summary.
+  - **Regression tests:** `backend/test/httpSms.test.js`, `backend/test/smsOutbox.integration.test.js`, `dashboard/src/utils/documentSend.test.js`, `dashboard/src/utils/smsValidation.test.js`.
+- **Data / configuration impact:** None (additive index definition in Sequelize model metadata only; no live DB mutations, no `.env` changes, no live SMS sends).
+- **Backup / recovery evidence:** Not applicable (no live DB or config changes).
+- **Validation:**
+  - Full backend suite on disposable PostgreSQL 18 cluster (`node --test backend/test/*.test.js` with `WORKFLOW_TEST_DATABASE_URL`): **`154/154` passed**, `0` failed, `0` skipped (`6.61 s`, temp cluster stopped and removed).
+  - Dashboard unit/integration tests (`npm --prefix dashboard test`): **`148/148` passed**, `0` failed.
+  - Dashboard production build (`npm --prefix dashboard run build`): passed (`2.42 s`).
+  - `git diff --check`: exited `0`.
+  - Independent adversarial review checked all changed backend and frontend files; 1 backend pacing defect (`POST /messages/send` `429`/`4xx` bypass) was caught, fixed, and covered by regression test.
+  - Limits: Live running backend process was not restarted and no real SMS was sent to a handset during verification.
+- **Publication / deployment:** Local checkout only; no commit, push, or deployment performed.
+- **Rollback:** Revert the listed backend and dashboard files together and remove `dashboard/src/utils/smsValidation.js` and `dashboard/src/utils/smsValidation.test.js`.
+- **Outstanding / next action:** Restart the running backend service and reload/rebuild the deployed dashboard to activate these local fixes; on the Android httpSMS handset, disable Battery Optimization / Doze for the httpSMS app so FCM-pushed sends do not stall until the 600 s timeout.
+
+## [2026-12-01] - SMS framework deep audit, live latency measurement, and improvement plan
+
+- **Type / state:** AUDIT / LOCAL on `main` based on `c0e7fb9` (read-only audit; no application code, schema, config, live DB, or live SMS changes).
+- **Author / time:** Antigravity; 2026-12-01 Asia/Manila
+- **Request / reason:** Re-assess the full SMS framework (`ponytail-audit` + `ponytail-review`) to find every error gap and delay bottleneck and present an implementation plan.
+- **Branch / revision:** `main` based on `c0e7fb9`.
+- **Changes / files:** Updated only `CHANGELOG.md` and generated the read-only audit/plan artifact. Inspected `backend/utils/sms.js`, `backend/services/httpSms.js`, `backend/services/smsOutbox.js`, `backend/routes/sms.js`, `backend/routes/documents.js`, `backend/routes/devices.js`, `backend/models/index.js`, `backend/server.js`, `dashboard/src/pages/DocumentList.jsx`, `dashboard/src/pages/ReceptionistDashboard.jsx`, `dashboard/src/components/Scanner.jsx`, `dashboard/src/components/RegistrationFields.jsx`, `dashboard/src/App.jsx`, `dashboard/src/api/documentService.js`, plus read-only metadata from live `sender_sms_outbox` and httpSMS `/v1/messages/{id}`.
+- **Key findings:** Identified 8 Must-fix and 4 Should-fix code issues plus an Android handset bottleneck measured live today: (1) every registration/resubmission queues 2 back-to-back SMSes (`document_received` + `document_routed`, adding 6.7 s wait and out-of-order delivery); (2) no immediate dispatch wake on commit/requeue + 1 s stalls per dead row; (3) synchronous `GET /v1/phones` + unconditional `controller.abort()` breaking keep-alive on every SMS; (4) failed preflights block subsequent valid SMSes for 6 s; (5) Edit modal shows SMS checked on disabled records and cannot restore revoked consent; (6) missing frontend PH mobile validation + triple error UI on Edit/Scanner; (7) Office `404` on legacy routed docs in SMS outbox; (8) 15–40 s status-poll lag and UI flicker; plus live httpSMS evidence that 3 SIM1 texts at 15:13 Manila expired after 600 s with `sent_at: null` because the Android handset did not complete the FCM-pushed send.
+- **Data / configuration impact:** None.
+- **Validation:** Read-only code inspection + read-only PostgreSQL/httpSMS timing queries (no secrets, phone numbers, or message bodies logged).
+- **Publication / deployment:** None.
+- **Rollback:** Remove this changelog entry to reverse.
+- **Outstanding / next action:** Await user approval and answers on two policy choices (Office Requeue permission, and whether expired-unsent `sent_at: null` rows remain non-retryable) before implementing Batch A–C.
+
 ## [2026-12-01] - Enable SMS notification opt-in for Office document sends
 
 - **Type / state:** FIX / LOCAL on `main` based on `c0e7fb9` (uncommitted).

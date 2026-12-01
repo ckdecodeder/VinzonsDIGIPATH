@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { createHttpSmsClient, getSmsConfig, SmsProviderError } = require('../services/httpSms');
-const { normalizeSmsNumber, validateSmsPreferences, buildSmsContent, wantsSms } = require('../utils/sms');
+const { normalizeSmsNumber, validateSmsPreferences, buildSmsContent, wantsSms, documentSmsEvents } = require('../utils/sms');
 const cfg = { ready: true, enabled: true, from: '+639170000000', sim: 'SIM2', apiKey: 'synthetic-private-api-key', timeoutMs: 1000 };
 const item = () => ({ recipient: '+639180000000', message: 'DigiPath SYNTHETIC: Your document was registered.', requestId: randomUUID() });
 const reply = (notification, extra = {}) => ({ id: randomUUID(), owner: cfg.from, contact: notification.recipient,
@@ -96,4 +96,34 @@ test('unknown outcomes reconcile by exact request ID without submitting another 
   const result = await client.reconcile(notification, cfg); assert.equal(result.status, 'Delivered');
   const none = createHttpSmsClient({ fetch: async () => json([{ ...message, request_id: randomUUID() }]) });
   assert.equal(await none.reconcile(notification, cfg), null);
+});
+test('httpSMS caches verified /phones preflight across consecutive sends and invalidates cache on error', async () => {
+  let phoneChecks = 0, failNextPost = false;
+  const client = createHttpSmsClient({ fetch: async (url, options) => {
+    if (options.method === 'GET' && url.endsWith('/phones')) { phoneChecks++; return phones(); }
+    if (failNextPost) { failNextPost = false; return new Response('bad request', { status: 422 }); }
+    const body = JSON.parse(options.body);
+    return json(reply({ recipient: body.to, requestId: body.request_id }));
+  } });
+  await client.send(item(), cfg);
+  await client.send(item(), cfg);
+  assert.equal(phoneChecks, 1);
+  failNextPost = true;
+  await assert.rejects(client.send(item(), cfg), failure => failure instanceof SmsProviderError && failure.retryable);
+  await client.send(item(), cfg);
+  assert.equal(phoneChecks, 2);
+});
+test('documentSmsEvents skips Pending Review hardware scans, resolves scanner_intake on create, and maps completion/return aliases', () => {
+  const makeRow = (doc, prev = {}, changed = []) => ({
+    get: () => doc,
+    previous: key => prev[key],
+    changed: key => changed.includes(key),
+  });
+  assert.deepEqual(documentSmsEvents(makeRow({ id: 'D1', intakeStatus: 'Pending Review', timeline: [{ action: 'hardware_scan', userId: 'U1' }] }), true), []);
+  assert.deepEqual(documentSmsEvents(makeRow({ id: 'D2', intakeStatus: 'Approved', timeline: [{ action: 'scanner_intake', userId: 'U1' }] }), true),
+    [{ key: 'registered:D2', action: 'document_scanned', userId: 'U1' }]);
+  assert.deepEqual(documentSmsEvents(makeRow({ id: 'D3', status: 'Completed', timeline: [{ id: 'T1', action: 'document_completed', userId: 'U1' }] }, { timeline: [] }), false),
+    [{ key: 'T1', action: 'complete_document', userId: 'U1' }]);
+  assert.deepEqual(documentSmsEvents(makeRow({ id: 'D4', status: 'Returned to Sender', timeline: [{ id: 'T2', action: 'document_returned_to_sender', userId: 'U1' }] }, { timeline: [] }), false),
+    [{ key: 'T2', action: 'returned_to_sender', userId: 'U1' }]);
 });

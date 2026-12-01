@@ -9,6 +9,7 @@ const { once } = require('node:events');
 const { Sequelize } = require('sequelize');
 const { createSmsOutboxService, serializeSms } = require('../services/smsOutbox');
 const { SmsProviderError } = require('../services/httpSms');
+const { createHandoffService } = require('../utils/documentHandoffs');
 const databaseUrl = process.env.WORKFLOW_TEST_DATABASE_URL;
 const integration = (name, fn) => test(name, { skip: !databaseUrl }, fn);
 const schema = `sms_test_${randomUUID().replaceAll('-', '')}`;
@@ -56,7 +57,7 @@ beforeEach(async () => {
   if (!db) return;
   Object.assign(process.env, { SMS_ENABLED: 'true', HTTPSMS_API_KEY: 'synthetic-api-key', HTTPSMS_FROM_NUMBER: cfg.from, HTTPSMS_SIM: 'SIM2' });
   cfg.ready = true; cfg.enabled = true; clock = new Date(); calls = 0; sendMode = 'accept'; releaseSend = null;
-  await raw.SmsNotificationModel.destroy({ where: {} }); await raw.DocumentModel.destroy({ where: {} });
+  await raw.SmsNotificationModel.destroy({ where: {} }); await raw.TransmissionModel.destroy({ where: {} }); await raw.DocumentModel.destroy({ where: {} });
 });
 after(async () => {
   service?.stop();
@@ -205,7 +206,7 @@ integration('SMS: a stalled old status lookup cannot delay dispatch of a new reg
     assert.equal(calls, 1);
     assert.equal((await fresh.reload()).status, 'Accepted');
     assert.equal((await old.reload()).status, 'Accepted');
-    assert.equal(new Date(fresh.nextPollAt) - clock, 15000);
+    assert.equal(new Date(fresh.nextPollAt) - clock, 5000);
   } finally { release(); await polling; }
   assert.equal((await old.reload()).status, 'Delivered');
 });
@@ -282,8 +283,11 @@ integration('SMS: serializeSms hides retry during cooldown or with providerMessa
     createdAt: new Date(), expiresAt: new Date(Date.now() + 600000), lastAttemptAt: new Date(),
   };
   assert.equal(serializeSms(baseRow).canRetry, false);
+  assert.equal(serializeSms(baseRow).retryAfterAt, new Date(baseRow.lastAttemptAt.getTime() + 60000).toISOString());
   assert.equal(serializeSms({ ...baseRow, lastAttemptAt: new Date(Date.now() - 61000) }).canRetry, true);
+  assert.equal(serializeSms({ ...baseRow, lastAttemptAt: new Date(Date.now() - 61000) }).retryAfterAt, null);
   assert.equal(serializeSms({ ...baseRow, lastAttemptAt: new Date(Date.now() - 61000), providerMessageId: randomUUID() }).canRetry, false);
+  assert.equal(serializeSms({ ...baseRow, providerMessageId: randomUUID() }).retryAfterAt, null);
   const notified = [];
   const notifier = createSmsOutboxService({ ...raw, config: () => cfg, now: () => clock, spacingMs: 0, notify: keys => notified.push(keys) });
   const doc = await fixture(), sms = await smsFor(doc);
@@ -291,4 +295,105 @@ integration('SMS: serializeSms hides retry during cooldown or with providerMessa
   await notifier.pollTick();
   assert.equal((await sms.reload()).status, 'Expired');
   assert.deepEqual(notified, [['senderNotifications']]);
+});
+integration('SMS: Pending Review hardware scan emits 0 SMS, scanner_intake emits document_scanned, and contact reformatting preserves queued SMS', async () => {
+  const draft = await fixture({ intakeStatus: 'Pending Review', timeline: [{ id: 'HW-1', action: 'hardware_scan', userId: 'SCANNER' }] });
+  assert.equal(await raw.SmsNotificationModel.count({ where: { documentId: draft.id } }), 0);
+  const scanned = await fixture({ timeline: [{ id: 'SC-1', action: 'scanner_intake', userId: 'RECEP' }] });
+  const scannedSms = await smsFor(scanned);
+  assert.equal(scannedSms.eventType, 'document_scanned');
+  await db.transaction(transaction => scanned.update({ senderContact: '0918-000-0000' }, { transaction }));
+  assert.equal((await scannedSms.reload()).status, 'Queued');
+});
+integration('SMS: same-transaction auto-handoff skips duplicate routing SMS while manual handoff still queues document_routed', async () => {
+  const handoffs = createHandoffService({ DocumentModel: raw.DocumentModel, TransmissionModel: raw.TransmissionModel });
+  const doc = await fixture({ routePlan: ['SOURCE', 'OTHER'], destinationOfficeId: 'OTHER', requiredDestinationOfficeId: 'OTHER', mayorRequirement: 'direct' });
+  await handoffs.send({
+    documentId: doc.id, fromOfficeId: 'SOURCE', toOfficeIds: ['OTHER'], sentBy: 'TEST',
+    sentAt: clock.toISOString(), transmissionType: 'Internal', requiresMayorApproval: false, mayorsOfficeId: 'MAYOR',
+    skipSms: true, eventFor: trans => ({ id: `AUTO-${trans.id}`, action: 'document_routed', userId: 'TEST' }),
+  });
+  const afterAuto = await raw.SmsNotificationModel.findAll({ where: { documentId: doc.id } });
+  assert.deepEqual(afterAuto.map(r => r.eventType), ['document_received']);
+  const manual = await fixture({ routePlan: ['SOURCE', 'OTHER'], destinationOfficeId: 'OTHER', requiredDestinationOfficeId: 'OTHER', mayorRequirement: 'direct' });
+  await handoffs.send({
+    documentId: manual.id, fromOfficeId: 'SOURCE', toOfficeIds: ['OTHER'], sentBy: 'TEST',
+    sentAt: clock.toISOString(), transmissionType: 'Internal', requiresMayorApproval: false, mayorsOfficeId: 'MAYOR',
+    eventFor: trans => ({ id: `MANUAL-${trans.id}`, action: 'document_routed', userId: 'TEST' }),
+  });
+  const afterManual = await raw.SmsNotificationModel.findAll({ where: { documentId: manual.id }, order: [['sequence', 'ASC']] });
+  assert.deepEqual(afterManual.map(r => r.eventType), ['document_received', 'document_routed']);
+});
+integration('SMS: preflight failure does not block subsequent queued SMS while provider 429 still paces, and dispatchTick skips expired head rows', async () => {
+  const outcomes = [
+    () => { throw Object.assign(new SmsProviderError('Preflight failed.', true), { preflight: true }); },
+    () => ({ status: 'Accepted', providerMessageId: randomUUID() }),
+    () => { throw new SmsProviderError('Rate limited (429).', true); },
+    () => ({ status: 'Accepted', providerMessageId: randomUUID() }),
+    () => ({ status: 'Accepted', providerMessageId: randomUUID() }),
+  ];
+  const paced = createSmsOutboxService({ ...raw, config: () => ({ ...cfg, minIntervalMs: 6000 }), now: () => clock,
+    provider: { send: async () => { calls++; return outcomes.shift()(); } } });
+  const first = await smsFor(await fixture()), second = await smsFor(await fixture());
+  assert.equal(await paced.dispatch(first.id), true);
+  assert.equal((await first.reload()).status, 'Failed');
+  assert.equal(first.lastAttemptAt, null);
+  assert.equal(await paced.dispatch(second.id), true);
+  assert.equal((await second.reload()).status, 'Accepted');
+  assert.equal(calls, 2);
+
+  clock = new Date(clock.getTime() + 6001);
+  const rateLimited = await smsFor(await fixture()), queuedAfter = await smsFor(await fixture());
+  assert.equal(await paced.dispatch(rateLimited.id), true);
+  assert.equal((await rateLimited.reload()).status, 'Failed');
+  assert.ok(rateLimited.lastAttemptAt);
+  assert.equal(await paced.dispatch(queuedAfter.id), false);
+  assert.equal((await queuedAfter.reload()).status, 'Queued');
+  assert.equal(calls, 3);
+  clock = new Date(clock.getTime() + 6001);
+  assert.equal(await paced.dispatch(queuedAfter.id), true);
+  assert.equal((await queuedAfter.reload()).status, 'Accepted');
+  assert.equal(calls, 4);
+
+  const expired = await smsFor(await fixture()), valid = await smsFor(await fixture());
+  await expired.update({ expiresAt: new Date(clock.getTime() - 1) });
+  clock = new Date(clock.getTime() + 6001);
+  await paced.dispatchTick();
+  assert.equal((await expired.reload()).status, 'Expired');
+  assert.equal((await valid.reload()).status, 'Accepted');
+  assert.equal(calls, 5);
+});
+integration('SMS: unchanged Accepted poll skips notify and backs off polling progressively', async () => {
+  const notified = [];
+  let providerId;
+  const progressive = createSmsOutboxService({ ...raw, config: () => cfg, now: () => clock, spacingMs: 0,
+    notify: keys => notified.push(keys),
+    provider: {
+      send: async () => ({ status: 'Accepted', providerMessageId: providerId = randomUUID(), sentAt: null, deliveredAt: null, errorMessage: '' }),
+      reconcile: async () => ({ status: 'Accepted', providerMessageId: providerId, sentAt: null, deliveredAt: null, errorMessage: '' }),
+    } });
+  const sms = await smsFor(await fixture());
+  await progressive.dispatch(sms.id);
+  notified.length = 0;
+  clock = new Date(clock.getTime() + 65000);
+  await progressive.reconcile((await sms.reload()).get({ plain: true }));
+  assert.equal(notified.length, 0);
+  assert.equal(new Date((await sms.reload()).nextPollAt) - clock, 15000);
+  clock = new Date(clock.getTime() + 250000);
+  await progressive.reconcile((await sms.reload()).get({ plain: true }));
+  assert.equal(notified.length, 0);
+  assert.equal(new Date((await sms.reload()).nextPollAt) - clock, 60000);
+});
+integration('SMS: Office user reads SMS history for a legacy outbound document via transmissions without 404', async () => {
+  const doc = await fixture({ currentOfficeId: 'SOURCE', originOfficeId: 'SOURCE', destinationOfficeId: 'SOURCE', sendHistory: [] });
+  await raw.TransmissionModel.create({
+    id: `TRN-${randomUUID()}`, documentId: doc.id, fromOfficeId: 'OTHER', toOfficeId: 'SOURCE',
+    sentBy: 'LEGACY', receivedBy: 'SOURCE-USER', receivedAt: clock.toISOString(), transmissionDate: clock.toISOString(),
+  });
+  const byDoc = await request(`/documents/${doc.id}/sender-notifications`, 'GET', 'Office', 'OTHER');
+  assert.equal(byDoc.status, 200);
+  assert.equal(byDoc.body.total, 1);
+  const all = await request('/sender-notifications', 'GET', 'Office', 'OTHER');
+  assert.equal(all.status, 200);
+  assert.equal(all.body.total, 1);
 });

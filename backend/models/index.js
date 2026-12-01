@@ -247,14 +247,16 @@ const SmsNotificationModel = sequelize ? sequelize.define('SmsNotification', {
   lastAttemptAt: { type: DataTypes.DATE }, nextPollAt: { type: DataTypes.DATE },
   sentAt: { type: DataTypes.DATE }, deliveredAt: { type: DataTypes.DATE },
 }, { tableName: 'sender_sms_outbox', timestamps: false,
-  indexes: [{ fields: ['documentId', 'createdAt'] }, { fields: ['status', 'createdAt'] }, { fields: ['lastAttemptAt'] }, { fields: ['nextPollAt'] }] }) : null;
+  indexes: [{ fields: ['documentId', 'createdAt'] }, { fields: ['status', 'sequence'] }, { fields: ['status', 'createdAt'] }, { fields: ['lastAttemptAt'] }, { fields: ['nextPollAt'] }] }) : null;
 
 if (OfficeModel) require('../utils/officeAssignments').installOfficeAssignmentLocks({
   OfficeModel, UserModel, DeviceModel, DocumentModel, TransmissionModel,
 });
+let smsService;
 if (DocumentModel) require('../utils/sms').installSmsDocumentHooks({ DocumentModel, SmsNotificationModel,
-  ready: () => require('../services/httpSms').getSmsConfig().ready });
-const smsService = require('../services/smsOutbox').createSmsOutboxService({ DocumentModel, SmsNotificationModel,
+  ready: () => require('../services/httpSms').getSmsConfig().ready,
+  onQueued: () => smsService?.wake?.() });
+smsService = require('../services/smsOutbox').createSmsOutboxService({ DocumentModel, SmsNotificationModel,
   notify: keys => require('../utils/realtime').broadcastDataInvalidate(keys) });
 
 // ─── Sync all tables to database ──────────────────────────────────────────────

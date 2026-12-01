@@ -46,7 +46,8 @@ const aliases = { document_sent: 'document_routed', sign_document: 'document_sig
   approve_document: 'document_approved', acknowledge_document: 'document_acknowledged',
   document_received_local: 'transmission_received', ready_for_signing: 'document_for_signing',
   ready_for_signature: 'document_for_signing', ready_for_filing: 'document_for_filing',
-  hardware_scan: 'document_scanned', scanner_intake: 'document_scanned' };
+  hardware_scan: 'document_scanned', scanner_intake: 'document_scanned',
+  document_completed: 'complete_document', document_returned_to_sender: 'returned_to_sender' };
 const buildSmsContent = (doc, eventType) => {
   // Fixed ASCII templates omit private subject/remarks/names/URLs and fit one SMS.
   const tracking = String(doc.trackingNumber || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 60);
@@ -54,7 +55,13 @@ const buildSmsContent = (doc, eventType) => {
 };
 const documentSmsEvents = (row, created) => {
   const doc = row.get({ plain: true });
-  if (created) return [{ key: `registered:${doc.id}`, action: 'document_received', userId: doc.timeline?.[0]?.userId }];
+  if (created) {
+    if (doc.intakeStatus === 'Pending Review' && doc.timeline?.[0]?.action === 'hardware_scan') return [];
+    const first = doc.timeline?.[0];
+    const mapped = first?.action ? (aliases[first.action] || first.action) : '';
+    const action = labels[mapped] ? mapped : 'document_received';
+    return [{ key: `registered:${doc.id}`, action, userId: first?.userId }];
+  }
   const previousIds = new Set((row.previous('timeline') || []).map(event => event.id));
   const added = (doc.timeline || []).filter(event => event.id && !previousIds.has(event.id));
   const events = added.map(event => ({ key: event.id, action: aliases[event.action] || event.action, userId: event.userId }))
@@ -65,37 +72,46 @@ const documentSmsEvents = (row, created) => {
   if (!result.length && !added.length) {
     let action;
     if (row.changed('intakeStatus')) action = ({ Approved: 'document_approved', Rejected: 'document_rejected', 'Pending Review': 'document_resubmitted' })[doc.intakeStatus];
-    if (!action && row.changed('status')) action = `document_${String(doc.status).toLowerCase().replace(/ /g, '_')}`;
+    if (!action && row.changed('status')) {
+      const raw = `document_${String(doc.status).toLowerCase().replace(/ /g, '_')}`;
+      action = aliases[raw] || raw;
+    }
     if (labels[action]) result.push({ key: randomUUID(), action, userId: 'system' });
   }
   return result;
 };
 const smsPreferenceFields = ['senderContact', 'notifySender', 'senderNotificationConsent', 'senderNotificationChannels'];
-const installSmsDocumentHooks = ({ DocumentModel, SmsNotificationModel, ready }) => {
+const installSmsDocumentHooks = ({ DocumentModel, SmsNotificationModel, ready, onQueued = () => {} }) => {
   const record = async (row, options, created) => {
     const doc = row.get({ plain: true });
     const recipient = eligibleRecipient(doc);
-    const events = recipient ? documentSmsEvents(row, created) : [];
-    const preferencesChanged = !created && smsPreferenceFields.some(key => row.changed(key));
-    if (!events.length && !preferencesChanged) return;
+    const events = recipient && !options.skipSms ? documentSmsEvents(row, created) : [];
+    const previousDoc = !created ? Object.fromEntries(smsPreferenceFields.map(key => [key, row.changed(key) ? row.previous(key) : doc[key]])) : null;
+    const recipientChanged = !created && smsPreferenceFields.some(key => row.changed(key)) && eligibleRecipient(previousDoc) !== recipient;
+    if (!events.length && !recipientChanged) return;
     if (!options.transaction) throw new Error('Document SMS events require a database transaction.');
-    if (preferencesChanged) {
+    if (recipientChanged) {
       const { Op } = require('sequelize');
       await SmsNotificationModel.update({ status: 'Cancelled', retryable: false, errorMessage: 'Contact or notification preferences changed.' }, {
         where: { documentId: doc.id, providerMessageId: null, status: { [Op.in]: ['Queued', 'Paused', 'Failed'] } }, transaction: options.transaction,
       });
     }
-    const now = new Date();
-    await SmsNotificationModel.bulkCreate(events.map(event => ({
-      id: `SMS-${randomUUID()}`,
-      eventKey: createHash('sha256').update(`${doc.id}:${event.key}:${event.action}`).digest('hex'),
-      documentId: doc.id, trackingNumber: doc.trackingNumber, eventType: event.action,
-      recipient, message: buildSmsContent(doc, event.action), subject: labels[event.action],
-      status: ready() ? 'Queued' : 'Paused', retryable: true, createdBy: event.userId || 'system',
-      createdAt: now, expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000),
-    })), { transaction: options.transaction, ignoreDuplicates: true });
+    if (events.length) {
+      const now = new Date();
+      await SmsNotificationModel.bulkCreate(events.map(event => ({
+        id: `SMS-${randomUUID()}`,
+        eventKey: createHash('sha256').update(`${doc.id}:${event.key}:${event.action}`).digest('hex'),
+        documentId: doc.id, trackingNumber: doc.trackingNumber, eventType: event.action,
+        recipient, message: buildSmsContent(doc, event.action), subject: labels[event.action],
+        status: ready() ? 'Queued' : 'Paused', retryable: true, createdBy: event.userId || 'system',
+        createdAt: now, expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000),
+      })), { transaction: options.transaction, ignoreDuplicates: true });
+    }
     options.transaction.afterCommit(() => {
       try { require('./realtime').broadcastDataInvalidate(['senderNotifications']); } catch { /* Reconnect/read refresh recovers missed invalidation. */ }
+      if (events.length && ready()) {
+        try { onQueued(); } catch { /* Worker fallback timer recovers missed wakeups. */ }
+      }
     });
   };
   // Legacy records may carry non-PH contacts; only validate SMS fields on create or when those fields change.

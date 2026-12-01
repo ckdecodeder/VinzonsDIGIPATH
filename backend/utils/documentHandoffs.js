@@ -66,7 +66,7 @@ const createHandoffService = ({ DocumentModel, TransmissionModel }) => {
     }
     await TransmissionModel.bulkCreate(transition.transmissions, { transaction: tx });
     const events = transition.transmissions.map((trans) => options.eventFor(trans));
-    await row.update(withTimeline(doc, transition.documentUpdates, events), { transaction: tx });
+    await row.update(withTimeline(doc, transition.documentUpdates, events), { transaction: tx, skipSms: Boolean(options.skipSms) });
     return { document: row.get({ plain: true }), transmissions: transition.transmissions, transmission: transition.transmission };
   });
 

@@ -25,6 +25,7 @@ import {
 } from '../data/mockData';
 import { compareOldest } from '../utils/sorting';
 import { validateRequiredFields, clearFieldError } from '../utils/formValidation';
+import { validateSmsContact } from '../utils/smsValidation';
 import { manilaDate, matchesReceptionQueue } from '../utils/documentQueue';
 import { canReturnToSender, localReceiptPending } from '../utils/documentActionRules';
 
@@ -192,6 +193,10 @@ const ReceptionistDashboard = ({
   };
 
   const selectedDocumentTypeId = documentTypes.some(type => type.id === receiveForm.documentTypeId) ? receiveForm.documentTypeId : '';
+  const handleContactBlur = () => {
+    const phoneError = validateSmsContact(receiveForm.senderContact, receiveForm.notifySender);
+    setReceiveFormErrors(prev => (phoneError ? { ...prev, senderContact: phoneError } : clearFieldError(prev, 'senderContact')));
+  };
   const handleReceive = (e) => {
     e.preventDefault();
     const form = e.currentTarget;
@@ -213,9 +218,10 @@ const ReceptionistDashboard = ({
           value: attachmentFile?.name || '',
         },
       ]);
-      if (!validation.isValid) {
-        setReceiveFormErrors(validation.errors);
-        setReceiveFormErrorSummary(validation.summary);
+      const phoneError = validateSmsContact(receiveForm.senderContact, receiveForm.notifySender);
+      if (!validation.isValid || phoneError) {
+        setReceiveFormErrors(phoneError ? { ...validation.errors, senderContact: phoneError } : validation.errors);
+        setReceiveFormErrorSummary([validation.summary, phoneError].filter(Boolean).join(' '));
         focusFormError(form);
         return;
       }
@@ -644,9 +650,13 @@ const ReceptionistDashboard = ({
                 <RegistrationFields id={formId} values={receiveForm} errors={receiveFormErrors}
                   offices={offices} origin={currentUser?.officeId} mayor={mayorsOfficeId} documentTypes={documentTypes}
                   isOtherType={isOtherDocumentType(selectedDocumentTypeId)} showNotifySender
+                  onContactBlur={handleContactBlur}
                   onChange={(field, value) => {
                     setReceiveForm(prev => ({ ...prev, [field]: value }));
-                    setReceiveFormErrors(prev => clearFieldError(prev, field));
+                    setReceiveFormErrors(prev => {
+                      const next = clearFieldError(prev, field);
+                      return field === 'notifySender' && !value ? clearFieldError(next, 'senderContact') : next;
+                    });
                     setReceiveFormErrorSummary('');
                   }}>
                   <RegistrationAttachment id={`${formId}-attachment`} selected={attachmentFile} error={receiveFormErrors.attachmentFile}

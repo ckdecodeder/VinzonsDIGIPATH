@@ -4,12 +4,28 @@ const { eligibleRecipient } = require('../utils/sms');
 const { getSmsConfig, createHttpSmsClient, SmsProviderError } = require('./httpSms');
 const error = (message, status = 409) => Object.assign(new Error(message), { status });
 const plain = row => row?.get ? row.get({ plain: true }) : row;
+const sameDate = (a, b) => (a ? new Date(a).getTime() : null) === (b ? new Date(b).getTime() : null);
 const createSmsOutboxService = ({ DocumentModel, SmsNotificationModel, config = getSmsConfig,
-  provider = createHttpSmsClient(), now = () => new Date(), notify = () => {}, spacingMs }) => {
+  provider = createHttpSmsClient(), now = () => new Date(), notify = () => {}, spacingMs, pollIntervalMs }) => {
   const db = DocumentModel?.sequelize;
-  let dispatchTimer, pollTimer, dispatchBusy = false, pollingBusy = false;
+  let dispatchTimer, pollTimer, wakeTimer, wakeAt = Infinity, dispatchBusy = false, dispatchPending = false, pollingBusy = false;
   const currentRecipient = doc => eligibleRecipient(plain(doc));
   const changed = () => notify(['senderNotifications']);
+  const workerError = () => console.error('SMS worker check failed; pending outcomes retained.');
+  const wake = (delayMs = 0) => {
+    if (!dispatchTimer || !config().ready) return;
+    const delay = Math.max(0, Number(delayMs) || 0);
+    if (dispatchBusy && delay === 0) { dispatchPending = true; return; }
+    const target = Date.now() + delay;
+    if (wakeTimer && wakeAt <= target) return;
+    if (wakeTimer) clearTimeout(wakeTimer);
+    wakeAt = target;
+    wakeTimer = setTimeout(() => {
+      wakeTimer = null; wakeAt = Infinity;
+      dispatchTick().catch(workerError);
+    }, delay);
+    wakeTimer.unref();
+  };
   const requeue = async (id, authorize) => {
     if (!config().ready) throw error('SMS is paused. Configure and enable httpSMS before queueing a message.');
     const snapshot = await SmsNotificationModel.findByPk(id);
@@ -28,65 +44,90 @@ const createSmsOutboxService = ({ DocumentModel, SmsNotificationModel, config = 
       await row.update({ status: 'Queued', errorMessage: '', nextPollAt: null }, { transaction });
       return plain(row);
     });
-    changed(); return result;
+    changed(); wake(); return result;
   };
   const claim = async (id) => db.transaction(async transaction => {
     // Serializes dispatch admission across backend processes without holding a lock during HTTP.
     await db.query("SELECT pg_advisory_xact_lock(hashtext('digipath-http-sms-dispatch'))", { transaction });
-    const last = await SmsNotificationModel.findOne({ where: { lastAttemptAt: { [Op.ne]: null } }, order: [['lastAttemptAt', 'DESC']], transaction });
-    if (last?.lastAttemptAt && now() - last.lastAttemptAt < (spacingMs ?? config().minIntervalMs ?? 6000)) return null;
+    const last = await SmsNotificationModel.findOne({
+      where: { lastAttemptAt: { [Op.ne]: null } },
+      order: [['lastAttemptAt', 'DESC']],
+      transaction,
+    });
+    const minSpacing = spacingMs ?? config().minIntervalMs ?? 6000;
+    const remaining = last?.lastAttemptAt ? minSpacing - (now() - last.lastAttemptAt) : 0;
+    if (remaining > 0) return { waitMs: remaining };
     const snapshot = await SmsNotificationModel.findByPk(id, { transaction });
-    if (!snapshot) return null;
+    if (!snapshot) return {};
     const doc = await DocumentModel.findByPk(snapshot.documentId, { transaction, lock: transaction.LOCK.UPDATE });
     const row = await SmsNotificationModel.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
-    if (!row || row.status !== 'Queued') return null;
+    if (!row || row.status !== 'Queued') return {};
     if (!doc || currentRecipient(doc) !== row.recipient) {
       await row.update({ status: 'Cancelled', retryable: false, errorMessage: 'Current SMS consent or recipient changed.' }, { transaction });
-      return null;
+      return { skipped: true };
     }
     if (row.expiresAt <= now() || row.attempts >= 5) {
-      await row.update({ status: 'Expired', retryable: false }, { transaction }); return null;
+      await row.update({ status: 'Expired', retryable: false }, { transaction });
+      return { skipped: true };
     }
     const cfg = config();
-    if (!cfg.ready) return null;
+    if (!cfg.ready) return {};
     await row.update({ status: 'Sending', attempts: row.attempts + 1,
       requestId: randomUUID(), senderNumber: cfg.from, sim: cfg.sim,
       lastAttemptAt: now(), nextPollAt: new Date(now().getTime() + 60000), retryable: false, errorMessage: '' }, { transaction });
-    return plain(row);
+    return { notification: plain(row) };
   });
   const saveOutcome = async (notification, updates) => {
     const allowed = updates.status === 'Accepted' || updates.status === 'Unknown'
       ? ['Sending', 'Unknown', 'Accepted'] : ['Sending', 'Unknown', 'Accepted', 'Sent'];
-    await SmsNotificationModel.update(updates, { where: { id: notification.id, requestId: notification.requestId,
+    const [affected] = await SmsNotificationModel.update(updates, { where: { id: notification.id, requestId: notification.requestId,
       status: { [Op.in]: allowed } } });
-    changed();
+    const visibleChanged = updates.status !== notification.status
+      || (updates.errorMessage ?? '') !== (notification.errorMessage || '')
+      || (updates.sentAt !== undefined && !sameDate(updates.sentAt, notification.sentAt))
+      || (updates.deliveredAt !== undefined && !sameDate(updates.deliveredAt, notification.deliveredAt));
+    if (affected > 0 && visibleChanged) changed();
   };
-  const outcome = (result) => ({ ...result, retryable: false,
+  const nextPollDelay = (status, notification) => {
+    if (status === 'Unknown') return 60000;
+    if (pollIntervalMs !== undefined) return pollIntervalMs;
+    const age = now() - new Date(notification?.lastAttemptAt || notification?.createdAt || now());
+    if (age < 60000) return 5000;
+    if (age < 300000) return 15000;
+    return 60000;
+  };
+  const outcome = (result, notification) => ({ ...result, retryable: false,
     nextPollAt: ['Accepted', 'Sent', 'Unknown'].includes(result.status)
-      ? new Date(now().getTime() + (result.status === 'Unknown' ? 60000 : 15000)) : null });
-  const dispatch = async id => {
-    const notification = await claim(id);
-    if (!notification) return false;
+      ? new Date(now().getTime() + nextPollDelay(result.status, notification)) : null });
+  const dispatchOne = async id => {
+    const claimed = await claim(id);
+    if (claimed.skipped) { changed(); return { status: 'skipped' }; }
+    if (claimed.waitMs) return { status: 'paced', waitMs: claimed.waitMs };
+    const { notification } = claimed;
+    if (!notification) return { status: 'idle' };
     changed();
     let result;
-    try { result = await provider.send(notification, config()); }
+    try { result = await provider.send(notification, { ...config(), from: notification.senderNumber, sim: notification.sim }); }
     catch (failure) {
       const retryable = failure instanceof SmsProviderError && failure.retryable;
+      const preflight = retryable && failure.preflight === true;
       result = { status: retryable ? 'Failed' : 'Unknown', retryable,
+        ...(preflight ? { lastAttemptAt: null } : {}),
         errorMessage: failure instanceof SmsProviderError ? failure.message : 'SMS delivery is unconfirmed. Check status before retrying.',
         nextPollAt: retryable ? null : new Date(now().getTime() + 60000) };
-      await saveOutcome(notification, result); return true;
+      await saveOutcome(notification, result); return { status: 'dispatched' };
     }
     // A DB failure after provider acceptance leaves Sending; never make it retryable.
-    await saveOutcome(notification, outcome(result));
-    return true;
+    await saveOutcome(notification, outcome(result, notification));
+    return { status: 'dispatched' };
   };
+  const dispatch = async id => (await dispatchOne(id)).status === 'dispatched';
   const reconcile = async notification => {
     if (!notification.requestId) return;
     const cfg = { ...config(), from: notification.senderNumber, sim: notification.sim };
     try {
       const result = await provider.reconcile(notification, cfg);
-      if (result) await saveOutcome(notification, outcome(result));
+      if (result) await saveOutcome(notification, outcome(result, notification));
       else await saveOutcome(notification, { status: 'Unknown', retryable: false,
         errorMessage: 'No unique provider result was found. Delivery remains unconfirmed; resending is blocked.',
         nextPollAt: new Date(now().getTime() + 60000) });
@@ -113,49 +154,65 @@ const createSmsOutboxService = ({ DocumentModel, SmsNotificationModel, config = 
       let updated = expired + interrupted;
       const polling = await SmsNotificationModel.findAll({ where: {
         status: { [Op.in]: ['Accepted', 'Sent', 'Unknown'] }, nextPollAt: { [Op.lte]: now() },
-      }, order: [['nextPollAt', 'ASC']], limit: 3 });
-      for (const row of polling) {
+      }, order: [['nextPollAt', 'ASC']], limit: 5 });
+      await Promise.allSettled(polling.map(async row => {
         const item = plain(row);
         if (item.expiresAt <= now()) {
           const [affected] = await SmsNotificationModel.update({ nextPollAt: null, errorMessage: item.status === 'Sent' ? '' : 'Delivery remains unconfirmed after the tracking window. Resending is blocked.' }, { where: { id: item.id, requestId: item.requestId } });
           updated += affected;
         } else await reconcile(item);
-      }
+      }));
       if (updated > 0) changed();
     } finally { pollingBusy = false; }
   };
   const dispatchTick = async () => {
     if (dispatchBusy || !config().ready) return;
     dispatchBusy = true;
+    let paced = false;
     try {
-      const next = await SmsNotificationModel.findOne({ where: { status: 'Queued' }, order: [['sequence', 'ASC']] });
-      if (next) await dispatch(next.id);
-    } finally { dispatchBusy = false; }
+      for (let i = 0; i < 10; i++) {
+        const next = await SmsNotificationModel.findOne({ where: { status: 'Queued' }, order: [['sequence', 'ASC']] });
+        if (!next) break;
+        const step = await dispatchOne(next.id);
+        if (step.status === 'skipped') continue;
+        if (step.status === 'paced') { paced = true; wake(step.waitMs + 5); break; }
+        break;
+      }
+    } finally {
+      dispatchBusy = false;
+      if (dispatchPending) { dispatchPending = false; if (!paced) wake(0); }
+    }
   };
   const tick = async () => { await Promise.all([dispatchTick(), pollTick()]); };
-  const workerError = () => console.error('SMS worker check failed; pending outcomes retained.');
   return {
-    requeue, dispatch, reconcile, tick, dispatchTick, pollTick,
+    requeue, dispatch, reconcile, tick, dispatchTick, pollTick, wake,
     start() {
       if (dispatchTimer || !config().ready) return;
+      if (typeof provider.verifyPhone === 'function') provider.verifyPhone(config()).catch(() => {});
       // A slow historical status GET must never hold up a new registration's POST.
-      dispatchTimer = setInterval(() => dispatchTick().catch(workerError), 1000);
-      pollTimer = setInterval(() => pollTick().catch(workerError), 5000);
+      dispatchTimer = setInterval(() => dispatchTick().catch(workerError), 5000);
+      pollTimer = setInterval(() => pollTick().catch(workerError), 2500);
       dispatchTimer.unref(); pollTimer.unref();
       dispatchTick().catch(workerError);
     },
-    stop() { clearInterval(dispatchTimer); clearInterval(pollTimer); dispatchTimer = pollTimer = null; },
+    stop() {
+      clearInterval(dispatchTimer); clearInterval(pollTimer); clearTimeout(wakeTimer);
+      dispatchTimer = pollTimer = wakeTimer = null; wakeAt = Infinity; dispatchPending = false;
+    },
   };
 };
 const serializeSms = row => {
   const item = plain(row);
+  const eligibleToRetry = ['Paused', 'Failed'].includes(item.status) && item.retryable && !item.providerMessageId
+    && item.attempts < 5 && new Date(item.expiresAt) > new Date();
+  const lastAttemptMs = item.lastAttemptAt ? new Date(item.lastAttemptAt).getTime() : null;
+  const coolingDown = eligibleToRetry && lastAttemptMs !== null && Date.now() - lastAttemptMs < 60000;
   return { id: item.id, documentId: item.documentId, trackingNumber: item.trackingNumber,
     channel: 'sms', provider: 'httpsms', eventType: item.eventType, recipient: item.recipient,
     subject: item.subject, message: item.message, status: item.status, errorMessage: item.errorMessage || '',
     createdAt: item.createdAt, sentAt: item.sentAt, deliveredAt: item.deliveredAt,
-    canRetry: ['Paused', 'Failed'].includes(item.status) && item.retryable && !item.providerMessageId
-      && item.attempts < 5 && new Date(item.expiresAt) > new Date()
-      && (!item.lastAttemptAt || Date.now() - new Date(item.lastAttemptAt).getTime() >= 60000),
+    canRetry: eligibleToRetry && !coolingDown,
+    retryAfterAt: coolingDown ? new Date(lastAttemptMs + 60000).toISOString() : null,
     metadata: { deliveryAttempts: item.attempts } };
 };
 module.exports = { createSmsOutboxService, serializeSms };

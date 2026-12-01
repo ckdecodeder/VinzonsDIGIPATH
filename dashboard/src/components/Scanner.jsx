@@ -37,6 +37,7 @@ import { getReportedBridgeUrl, probeLanBridge, fetchLanSnapshotAny } from "../ut
 import { commandService, bridgeService } from "../api/documentService";
 import { toUserFacingError } from "../utils/userFacingError";
 import { validateRequiredFields, clearFieldError } from "../utils/formValidation";
+import { validateSmsContact } from "../utils/smsValidation";
 import { useOptionalRealtime } from "../context/RealtimeContext";
 import { useLiveDevice } from "../hooks/useLiveDevice";
 import {
@@ -467,23 +468,42 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
 
   const handleFormChange = (field, value) => {
     setFormData(prev => ({ ...prev, [field]: value }));
-    setFormErrors(prev => clearFieldError(prev, field));
+    setFormErrors(prev => {
+      const next = clearFieldError(prev, field);
+      return field === 'notifySender' && !value ? clearFieldError(next, 'senderContact') : next;
+    });
     if (formErrorSummary) setFormErrorSummary('');
   };
 
+  const handleContactBlur = () => {
+    const phoneError = validateSmsContact(formData.senderContact, formData.notifySender);
+    setFormErrors(prev => (phoneError ? { ...prev, senderContact: phoneError } : clearFieldError(prev, 'senderContact')));
+  };
+
   const selectedDocumentTypeId = documentTypes.some(type => type.id === formData.documentTypeId) ? formData.documentTypeId : '';
-  const validateScannerDetails = () => validateRequiredFields([
-    { key: 'documentTypeId', label: 'Document type', value: selectedDocumentTypeId },
-    { key: 'subject', label: 'Document subject', value: formData.subject },
-    { key: 'senderName', label: 'Sender name', value: formData.senderName },
-    { key: 'destinationOfficeId', label: 'Destination office', value: offices.find(office => office.id === formData.destinationOfficeId)?.id },
-    {
-      key: 'documentTypeOther',
-      label: 'Specify document type',
-      value: formData.documentTypeOther,
-      when: isOtherDocumentType(formData.documentTypeId),
-    },
-  ]);
+  const validateScannerDetails = () => {
+    const validation = validateRequiredFields([
+      { key: 'documentTypeId', label: 'Document type', value: selectedDocumentTypeId },
+      { key: 'subject', label: 'Document subject', value: formData.subject },
+      { key: 'senderName', label: 'Sender name', value: formData.senderName },
+      { key: 'destinationOfficeId', label: 'Destination office', value: offices.find(office => office.id === formData.destinationOfficeId)?.id },
+      {
+        key: 'documentTypeOther',
+        label: 'Specify document type',
+        value: formData.documentTypeOther,
+        when: isOtherDocumentType(formData.documentTypeId),
+      },
+    ]);
+    const phoneError = validateSmsContact(formData.senderContact, formData.notifySender);
+    if (!phoneError) return validation;
+    return {
+      ...validation,
+      errors: { ...validation.errors, senderContact: phoneError },
+      messages: [...validation.messages, phoneError],
+      isValid: false,
+      summary: [validation.summary, phoneError].filter(Boolean).join(' '),
+    };
+  };
 
   const applyExtractedDocFields = (doc, auto = {}) => {
     const newSubject = resolveAutoSubject(doc);
@@ -1577,7 +1597,7 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
             || filesToSave[0]?.previewUrl
             || hardwareScannedDoc.scannedImageUrl,
           intakeStatus: 'Approved',
-        });
+        }, null, { inlineError: true });
         if (!savedDoc?.id) throw new Error('The saved record could not be confirmed. Check All Documents before registering again.');
         setRegisteredDoc(savedDoc);
         capturedImagesRef.current = filesToSave;
@@ -2198,6 +2218,7 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
                   documentTypes={documentTypes} isOtherType={isOtherDocumentType(selectedDocumentTypeId)} showNotifySender
                   subjectHint={enrichmentHint || (isSubjectExtracting ? 'Extracting the subject from the scanned document.' : '')}
                   typeHint={getSortLayerHint(selectedDocumentTypeId)}
+                  onContactBlur={handleContactBlur}
                   onChange={handleFormChange} />
                 <div className="scanner-workflow-actions">
                   <button type="button" className="btn btn-secondary" onClick={handleRescan}>
@@ -2256,6 +2277,7 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
                 { label: 'Destination office', value: getOfficeName(formData.destinationOfficeId) },
                 { label: 'Sender', value: formData.senderName },
                 { label: 'Contact', value: formData.senderContact || '—' },
+                { label: 'SMS Updates', value: formData.notifySender && formData.senderContact?.trim() ? 'Enabled' : 'Disabled' },
                 { label: 'From Org', value: formData.originOfficeOther || '—' },
                 { label: 'Remarks', value: formData.remarks || '—' },
               ].map((item, i) => (

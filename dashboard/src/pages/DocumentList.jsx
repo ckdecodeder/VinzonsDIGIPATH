@@ -32,6 +32,7 @@ import {
 } from '../data/mockData';
 import { compareOldest } from '../utils/sorting';
 import { validateRequiredFields, clearFieldError } from '../utils/formValidation';
+import { validateSmsContact, isDocumentSmsEnabled, getEditNotifySenderDefault } from '../utils/smsValidation';
 import {
   canAcknowledgeDocument as canAcknowledgeByWorkflow,
   destinationReceiptPending,
@@ -157,6 +158,7 @@ const DocumentList = ({
   const [smsReady, setSmsReady] = useState(false);
   const [smsRetry, setSmsRetry] = useState(0);
   const [smsSending, setSmsSending] = useState('');
+  const smsLoadedDocRef = useRef('');
   const [previewFile, setPreviewFile] = useState(null);
   const [previewDoc, setPreviewDoc] = useState(null);
   const [processingAction, setProcessingAction] = useState(null);
@@ -195,27 +197,55 @@ const DocumentList = ({
   }, [detailDoc?.id, detailVersion, detailRetry]);
 
   useEffect(() => {
-    if (!detailDoc?.id) return undefined;
+    if (!detailDoc?.id) {
+      smsLoadedDocRef.current = '';
+      return undefined;
+    }
     const controller = new AbortController();
     const id = detailDoc.id;
-    setSmsHistory(prev => (prev[0]?.documentId === id ? prev : [])); setSmsLoading(true); setSmsError(''); setSmsReady(false);
-    Promise.all([
-      senderNotificationService.forDocument(id, { signal: controller.signal }),
-      senderNotificationService.status({ signal: controller.signal }),
-    ]).then(([items, status]) => {
-      if (!controller.signal.aborted) { setSmsHistory(items); setSmsReady(status.ready); }
+    const isInitial = smsLoadedDocRef.current !== id;
+    if (isInitial) {
+      setSmsHistory(prev => (prev[0]?.documentId === id ? prev : []));
+      setSmsLoading(true);
+      setSmsReady(false);
+    }
+    setSmsError('');
+    const request = isInitial
+      ? Promise.all([
+          senderNotificationService.forDocument(id, { signal: controller.signal }),
+          senderNotificationService.status({ signal: controller.signal }),
+        ])
+      : senderNotificationService.forDocument(id, { signal: controller.signal }).then(items => [items, null]);
+    request.then(([items, status]) => {
+      if (controller.signal.aborted) return;
+      smsLoadedDocRef.current = id;
+      setSmsHistory(items);
+      if (status) setSmsReady(status.ready);
     }).catch(error => {
       if (!controller.signal.aborted) setSmsError(error.message);
     }).finally(() => { if (!controller.signal.aborted) setSmsLoading(false); });
     return () => controller.abort();
   }, [detailDoc?.id, detailVersion, smsRefreshVersion, smsRetry]);
 
+  useEffect(() => {
+    if (!detailDoc?.id) return undefined;
+    const now = Date.now();
+    const earliest = smsHistory
+      .map(item => (item.retryAfterAt ? Date.parse(item.retryAfterAt) : NaN))
+      .filter(ts => Number.isFinite(ts) && ts > now)
+      .reduce((min, ts) => Math.min(min, ts), Infinity);
+    if (!Number.isFinite(earliest)) return undefined;
+    const timer = setTimeout(() => setSmsRetry(value => value + 1), (earliest - now) + 250);
+    return () => clearTimeout(timer);
+  }, [detailDoc?.id, smsHistory]);
+
   const requeueSms = async id => {
     if (smsSending) return;
     setSmsSending(id); setSmsError('');
     try {
-      await (onResendSenderNotification ? onResendSenderNotification(id) : senderNotificationService.resend(id));
-      setSmsRetry(value => value + 1);
+      const updated = await (onResendSenderNotification ? onResendSenderNotification(id) : senderNotificationService.resend(id));
+      if (updated?.id) setSmsHistory(prev => prev.map(item => (item.id === updated.id ? updated : item)));
+      if (!onResendSenderNotification) setSmsRetry(value => value + 1);
     } catch (error) { setSmsError(error.message); }
     finally { setSmsSending(''); }
   };
@@ -494,7 +524,7 @@ const DocumentList = ({
         senderName: doc.senderName || '',
         senderContact: doc.senderContact || '',
         senderEmail: doc.senderEmail || '',
-        notifySender: doc.notifySender ?? true,
+        notifySender: getEditNotifySenderDefault(doc),
         senderNotificationConsent: doc.senderNotificationConsent ?? true,
         senderNotificationChannels: Array.isArray(doc.senderNotificationChannels) ? doc.senderNotificationChannels : [],
         remarks: doc.remarks || '',
@@ -513,14 +543,28 @@ const DocumentList = ({
     handleOpenForm();
   }, [autoOpenCreate, canCreate]);
 
+  const handleContactBlur = () => {
+    const nextSenderContact = (formData.senderContact || '').trim();
+    if (editDoc && nextSenderContact === (editDoc.senderContact || '').trim()
+      && formData.notifySender === getEditNotifySenderDefault(editDoc)) return;
+    const phoneError = validateSmsContact(formData.senderContact, formData.notifySender);
+    setDocumentFormErrors(prev => (phoneError ? { ...prev, senderContact: phoneError } : clearFieldError(prev, 'senderContact')));
+  };
+
   const handleSubmit = (e) => {
     e.preventDefault();
     const form = e.currentTarget;
     return documentSubmitGate.current(async () => {
 
-      const hasExistingAttachment = Boolean(formScannedFiles.length || editDoc?.scannedImageUrl);
+      const editingDoc = editDoc;
+      const nextSenderContact = (formData.senderContact || '').trim();
+      const smsFieldsEdited = Boolean(editingDoc) && (
+        nextSenderContact !== (editingDoc.senderContact || '').trim()
+        || formData.notifySender !== getEditNotifySenderDefault(editingDoc)
+      );
+      const hasExistingAttachment = Boolean(formScannedFiles.length || editingDoc?.scannedImageUrl);
       const requiredFields = [
-        { key: 'requestedMayorAction', label: 'Mayor requirement', value: formData.requestedMayorAction, when: isOfficeUser && !editDoc },
+        { key: 'requestedMayorAction', label: 'Mayor requirement', value: formData.requestedMayorAction, when: isOfficeUser && !editingDoc },
         { key: 'documentTypeId', label: 'Document type', value: selectedDocumentTypeId, when: !isInternalEditing },
         { key: 'subject', label: 'Document subject', value: formData.subject },
         {
@@ -539,14 +583,17 @@ const DocumentList = ({
           key: 'destinationOfficeId',
           label: 'Destination office',
           value: offices.find(office => office.id === formData.destinationOfficeId)?.id,
-          when: !editDoc,
+          when: !editingDoc,
         },
       ];
       const validation = validateRequiredFields(requiredFields);
+      const phoneError = (!editingDoc || smsFieldsEdited)
+        ? validateSmsContact(formData.senderContact, formData.notifySender)
+        : '';
 
-      if (!validation.isValid) {
-        setDocumentFormErrors(validation.errors);
-        setDocumentFormErrorSummary(validation.summary);
+      if (!validation.isValid || phoneError) {
+        setDocumentFormErrors(phoneError ? { ...validation.errors, senderContact: phoneError } : validation.errors);
+        setDocumentFormErrorSummary([validation.summary, phoneError].filter(Boolean).join(' '));
         focusFormError(form);
         return;
       }
@@ -566,12 +613,6 @@ const DocumentList = ({
 
         const isReceptionist = currentUser?.role === 'Receptionist';
         const myOfficeId = currentUser?.officeId || formData.currentOfficeId;
-        const editingDoc = editDoc;
-        const nextSenderContact = (formData.senderContact || '').trim();
-        const smsFieldsEdited = Boolean(editingDoc) && (
-          nextSenderContact !== (editingDoc.senderContact || '').trim()
-          || formData.notifySender !== (editingDoc.notifySender ?? true)
-        );
         const nextSmsChannels = editingDoc
           ? (smsFieldsEdited
             ? (formData.notifySender && nextSenderContact ? ['sms'] : [])
@@ -580,6 +621,10 @@ const DocumentList = ({
         // On edit, never rewrite location offices — routing/receive/RFID own those fields.
         const normalizedFormData = {
           ...formData,
+          notifySender: editingDoc && !smsFieldsEdited ? editingDoc.notifySender : formData.notifySender,
+          senderNotificationConsent: editingDoc && smsFieldsEdited && formData.notifySender && nextSenderContact
+            ? true
+            : (editingDoc && !smsFieldsEdited ? editingDoc.senderNotificationConsent : formData.senderNotificationConsent),
           senderNotificationChannels: nextSmsChannels,
           documentDirection: editingDoc ? editingDoc.documentDirection : isReceptionist
             ? 'Incoming'
@@ -633,7 +678,7 @@ const DocumentList = ({
             };
 
         if (editingDoc) {
-          const saved = await onEdit(payload);
+          const saved = await onEdit(payload, null, { inlineError: true });
           setDetailDoc(prev => (prev?.id && prev.id === saved?.id ? saved : prev));
         } else {
           await onAdd(payload);
@@ -1404,7 +1449,7 @@ const DocumentList = ({
         const doc = detailDoc;
         const files = getDocumentFiles(doc);
         const timeline = getTimeline(doc);
-        const senderOutbox = [...smsHistory].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+        const senderOutbox = smsHistory;
 
         return (
           <ModalOverlay aria-labelledby={`${formId}-detail-title`} onClose={closeDetail}>
@@ -1449,7 +1494,7 @@ const DocumentList = ({
                     <div className="detail-pair"><span>Name</span><strong>{doc.senderName || '-'}</strong></div>
                     <div className="detail-pair"><span>Contact</span><strong>{doc.senderContact || '-'}</strong></div>
                     <div className="detail-pair"><span>From Organization</span><strong>{doc.originOfficeOther || '-'}</strong></div>
-                    <div className="detail-pair"><span>SMS Updates</span><strong>{!doc.senderContact ? 'No contact number' : (doc.notifySender === false || doc.senderNotificationConsent === false || (Array.isArray(doc.senderNotificationChannels) && !doc.senderNotificationChannels.includes('sms')) ? 'Disabled' : 'SMS')}</strong></div>
+                    <div className="detail-pair"><span>SMS Updates</span><strong>{!doc.senderContact ? 'No contact number' : (isDocumentSmsEnabled(doc) ? 'SMS' : 'Disabled')}</strong></div>
                   </div>
 
                   <div className="document-detail-section">
@@ -1525,7 +1570,7 @@ const DocumentList = ({
                     <h4><MessageSquare size={14} /> Sender Notification Outbox</h4>
                     {!smsReady && !smsLoading && !smsError && <p className="detail-empty">SMS delivery is paused until configured and enabled.</p>}
                     {smsLoading && <p className="detail-empty" role="status">Loading sender updates…</p>}
-                    {smsError && <p className="form-field-error" role="alert">{smsError} <button type="button" className="btn btn-sm btn-secondary" onClick={() => setSmsRetry(value => value + 1)}>Retry history</button></p>}
+                    {smsError && <p className="form-field-error" role="alert">{smsError} <button type="button" className="btn btn-sm btn-secondary" onClick={() => { smsLoadedDocRef.current = ''; setSmsRetry(value => value + 1); }}>Retry history</button></p>}
                     {senderOutbox.length ? (
                       <div className="sender-notification-list">
                         {senderOutbox.map(item => (
@@ -1536,7 +1581,9 @@ const DocumentList = ({
                               <p>{item.message}</p>
                               <small>{item.recipient} - {item.status} - {formatDateTime(item.createdAt)}</small>
                               {item.errorMessage && <p>{item.errorMessage}</p>}
+                              {item.sentAt && !item.deliveredAt && <small>Sent: {formatDateTime(item.sentAt)}</small>}
                               {item.deliveredAt && <small>Delivered: {formatDateTime(item.deliveredAt)}</small>}
+                              {!item.canRetry && item.retryAfterAt && <small>Retry available after {formatDateTime(item.retryAfterAt)}</small>}
                             </div>
                             {smsReady && ['Admin', 'Receptionist'].includes(currentUser?.role) && item.canRetry && (
                               <button type="button" className="btn btn-sm btn-secondary" disabled={!!smsSending} onClick={() => requeueSms(item.id)}>
@@ -1585,9 +1632,13 @@ const DocumentList = ({
                   documentTypes={documentTypes} isOtherType={requiresOtherDocumentType}
                   internal={isInternalEditing} chooseDirection={currentRole === 'admin'}
                   edit={Boolean(editDoc)} showNotifySender
+                  onContactBlur={handleContactBlur}
                   onChange={(field, value) => {
                     setFormData(prev => ({ ...prev, [field]: value }));
-                    setDocumentFormErrors(prev => clearFieldError(prev, field));
+                    setDocumentFormErrors(prev => {
+                      const next = clearFieldError(prev, field);
+                      return field === 'notifySender' && !value ? clearFieldError(next, 'senderContact') : next;
+                    });
                     setDocumentFormErrorSummary('');
                   }}>
                   <RegistrationAttachment id={`${formId}-attachment`} files={formScannedFiles} selected={attachmentFile}

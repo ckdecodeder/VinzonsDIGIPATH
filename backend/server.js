@@ -96,6 +96,17 @@ const startServer = async () => {
       console.log(`  Public:  ${publicApiUrl}`);
     }
   });
+
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    smsService.stop();
+    setTimeout(() => process.exit(0), 5000).unref();
+    server.close(() => process.exit(0));
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
 };
 
 startServer().catch((err) => {

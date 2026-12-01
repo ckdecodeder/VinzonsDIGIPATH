@@ -18,7 +18,7 @@ function Field({ id, name, label, required, hint, error, as: Control = 'input', 
 }
 
 export default function RegistrationFields({
-  id, values, errors, onChange, offices, origin, mayor, documentTypes, isOtherType,
+  id, values, errors, onChange, onContactBlur, offices, origin, mayor, documentTypes, isOtherType,
   edit = false, internal = false, chooseDirection = false, showNotifySender = false,
   subjectHint, typeHint, children,
 }) {
@@ -82,7 +82,10 @@ export default function RegistrationFields({
         <Field {...field('senderName', 'sender-name')} label="Sender name" required
           placeholder="Full name of the sender" hint="Identifies the sender in the staff record." />
         <div className="registration-field-grid">
-          <Field {...field('senderContact', 'contact')} label="Contact number (optional)" type="tel" placeholder="09XX-XXX-XXXX" />
+          <Field {...field('senderContact', 'contact')} label="Contact number (optional)" type="tel"
+            autoComplete="tel" inputMode="tel" placeholder="09XX-XXX-XXXX"
+            hint="Philippine mobile (09XXXXXXXXX or +639XXXXXXXXX) for SMS updates."
+            onBlur={onContactBlur} />
           {!internal && <Field {...field('originOfficeOther', 'organization')} label="Source organization (optional)"
             disabled={edit} hint={edit ? 'Fixed after registration.' : undefined} />}
         </div>

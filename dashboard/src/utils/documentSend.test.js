@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { getSendRecipients, confirmsDocumentSend, sendDocumentWithRecovery } from './documentSend.js';
 import { createSubmissionGate } from './submissionGate.js';
 import { validateRequiredFields } from './formValidation.js';
+import { validateSmsContact, getEditNotifySenderDefault } from './smsValidation.js';
 import { isInternalDocument, mayorDecisionPending } from './documentActionRules.js';
 
 const offices = ['SOURCE', 'COPY', 'CUSTODY'].map(id => ({ id }));
@@ -34,6 +35,7 @@ test('Office registration submits without a type while external Others requires 
       },
       formScannedFiles: [{ name: 'fixture.png', url: '/fixture.png' }], attachmentFile: null,
       documentSubmitGate: { current: createSubmissionGate() }, validateRequiredFields,
+      validateSmsContact, getEditNotifySenderDefault,
       focusFormError: noop, setDocumentFormErrors: noop, getWorkflowStatus: () => 'Received',
       setDocumentFormErrorSummary: message => { state.summary = message; },
       setDetailDoc: update => { state.detailDoc = typeof update === 'function' ? update(state.detailDoc) : update; },

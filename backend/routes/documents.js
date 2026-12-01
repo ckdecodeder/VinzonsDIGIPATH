@@ -87,7 +87,7 @@ const mayorDecisionUpdates = async (doc, decision) => {
   return decision === 'signature' ? { status: 'Signed', mayorApprovalCleared: true } : { mayorApprovalCleared: true };
 };
 
-const startDocumentHandoff = async (req, doc, toOfficeIds, transmissionType = 'Internal', deferredEffects = null, officeId) => {
+const startDocumentHandoff = async (req, doc, toOfficeIds, transmissionType = 'Internal', deferredEffects = null, officeId, { skipSms = false } = {}) => {
   const offices = await Office.find({}).lean();
   const knownOfficeIds = new Set((offices || []).map((office) => office.id));
   const invalidOfficeIds = toOfficeIds.filter((id) => !knownOfficeIds.has(id));
@@ -111,6 +111,7 @@ const startDocumentHandoff = async (req, doc, toOfficeIds, transmissionType = 'I
     transmissionType,
     requiresMayorApproval,
     mayorsOfficeId,
+    skipSms,
     eventFor: (transmission) => createTimelineEvent(req, 'document_routed', 'Sent to office',
       `Sent from ${fromOffice} to ${officeLabels.get(transmission.toOfficeId) || transmission.toOfficeId}`,
       transmission.fromOfficeId, transmission.id),
@@ -319,7 +320,6 @@ const normalizeDocumentPayload = async (req, body, { sourceOfficeId = getUserOff
     lastDetectedOfficeId: '',
     lastDetectedAt: '',
     senderEmail: '',
-    // Passive preferences retained for the frontend; no sender delivery backend.
     senderNotificationChannels: Array.isArray(body.senderNotificationChannels) ? body.senderNotificationChannels : [],
     notifySender: body.notifySender !== undefined ? Boolean(body.notifySender) : true,
     senderNotificationConsent: body.senderNotificationConsent !== undefined ? Boolean(body.senderNotificationConsent) : true,
@@ -385,7 +385,7 @@ router.post('/scanner', scannerRoles, asyncHandler(async (req, res) => {
   await withModelTransaction(Document._Model, async () => {
     await doc.save();
     if (initialDestinations.length && !localReceiptPending(doc)) {
-      const handoff = await startDocumentHandoff(req, doc, initialDestinations, 'External', deferred);
+      const handoff = await startDocumentHandoff(req, doc, initialDestinations, 'External', deferred, undefined, { skipSms: true });
       savedDoc = handoff.document;
       transmission = handoff.transmission;
     }
@@ -474,7 +474,7 @@ router.post('/:id/register-scan', scannerRoles, asyncHandler(async (req, res) =>
     const firstDestination = doc.routePlan?.[1];
     if (firstDestination && !localReceiptPending(doc)) {
       createdTransmission = true;
-      return (await startDocumentHandoff(req, doc, [firstDestination], 'External', deferred)).document;
+      return (await startDocumentHandoff(req, doc, [firstDestination], 'External', deferred, undefined, { skipSms: true })).document;
     }
     return doc;
   });
@@ -556,7 +556,7 @@ router.post('/', documentCreateRoles, asyncHandler(async (req, res) => {
     await doc.save();
     const initialDestinations = documentPayload.routePlan.slice(1, 2);
     if (initialDestinations.length && !localReceiptPending(doc)) {
-      const handoff = await startDocumentHandoff(req, doc, initialDestinations, 'Internal', deferred);
+      const handoff = await startDocumentHandoff(req, doc, initialDestinations, 'Internal', deferred, undefined, { skipSms: true });
       savedDoc = handoff.document;
       createdTransmission = handoff.transmission;
     }
@@ -933,7 +933,7 @@ router.post('/:id/resubmit', documentCreateRoles, asyncHandler(async (req, res) 
     );
     await createLogEntry(req, 'document_resubmitted', `Resubmitted document for review: ${doc.subject}`, doc.id);
     if (revised.currentOfficeId === reviewOffice) return revised;
-    const handoff = await startDocumentHandoff(req, revised, [reviewOffice], 'Internal', deferred);
+    const handoff = await startDocumentHandoff(req, revised, [reviewOffice], 'Internal', deferred, undefined, { skipSms: true });
     return handoff.document;
   });
   for (const effect of deferred) await effect();

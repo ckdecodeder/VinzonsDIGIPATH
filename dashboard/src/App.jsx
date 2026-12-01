@@ -481,10 +481,10 @@ function App() {
     return savedDoc;
   };
 
-  const handleEditDocument = async (updated, initialTransmission = null) => {
+  const handleEditDocument = async (updated, initialTransmission = null, options = {}) => {
     const userId = currentUser?.id;
     if (activeUserRef.current !== userId) return null;
-    const savedDoc = await runMutation(() => documentService.update(updated));
+    const savedDoc = await runMutation(() => documentService.update(updated), { inlineError: Boolean(options?.inlineError) });
     if (activeUserRef.current !== userId) return savedDoc;
     upsertDocument(savedDoc);
     if (initialTransmission?.toOfficeIds?.length) {
