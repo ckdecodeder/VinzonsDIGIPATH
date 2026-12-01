@@ -5,7 +5,7 @@
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RUN_USER="${SUDO_USER:-digipathberry}"
+RUN_USER="${DIGIPATH_USER:-${SUDO_USER:-digipathberry}}"
 UPDATE_BIN="/usr/local/bin/digipath-usb-update"
 ENSURE_BIN="/usr/local/bin/digipath-usb-ensure-scanner"
 UDEV_RULE="/etc/udev/rules.d/99-digipath-usb-update.rules"

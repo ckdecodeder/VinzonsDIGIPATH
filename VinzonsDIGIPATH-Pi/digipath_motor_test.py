@@ -8,7 +8,6 @@ Run on Raspberry Pi with motors wired. Use --simulate on laptop.
 Examples:
   python3 digipath_motor_test.py lift cw 400
   python3 digipath_motor_test.py lift ccw 400
-  python3 digipath_motor_test.py lift -400          # same as ccw 400
   python3 digipath_motor_test.py lift down 400
   python3 digipath_motor_test.py lift up 400
   python3 digipath_motor_test.py sort ccw 200
@@ -26,55 +25,41 @@ import time
 from digipath_tb6600 import LiftAxis, SortAxis, _env_bool, _env_int
 
 
-def _parse_direction(raw: str) -> bool:
-    """Return True = clockwise (DIR forward/high), False = counter-clockwise."""
+def _parse_direction(raw: str) -> str:
+    """Return normalized direction token: cw, ccw, down, or up."""
     value = raw.strip().lower()
     if value in ("cw", "clockwise", "forward", "fwd"):
-        return True
+        return "cw"
     if value in ("ccw", "counter-clockwise", "counterclockwise", "reverse", "rev"):
-        return False
+        return "ccw"
     if value in ("down",):
-        return True
+        return "down"
     if value in ("up",):
-        return False
+        return "up"
     raise argparse.ArgumentTypeError(f"Unknown direction: {raw!r} (use cw, ccw, up, down)")
 
 
-def _resolve_move(axis_name: str, direction: bool, steps: int, axis) -> tuple[bool, int]:
-    """Map lift up/down to DIR polarity; return (clockwise_for_step, steps)."""
-    count = abs(int(steps))
-    count = max(1, min(count, 50000))
-    if axis_name != "lift":
-        return direction, count
-    down_high = _env_bool("DIGIPATH_LIFT_DOWN_DIR_HIGH", "1")
-    # For lift: down = down_is_dir_high, up = opposite
-    if direction:  # cw/down request
-        return down_high, count
-  # ccw/up request
-    return not down_high, count
+def _resolve_move(axis_name: str, direction: str | bool, steps: int, axis) -> tuple[bool, int]:
+    """Map cw/ccw or lift up/down to DIR polarity; return (forward_for_step, steps)."""
+    count = max(1, min(abs(int(steps)), 50000))
+    if isinstance(direction, bool):
+        direction = "cw" if direction else "ccw"
+    if direction in ("cw", "ccw"):
+        return direction == "cw", count
+    down_high = getattr(axis, "down_is_dir_high", _env_bool("DIGIPATH_LIFT_DOWN_DIR_HIGH", "1"))
+    if axis_name == "lift":
+        return (down_high if direction == "down" else not down_high), count
+    return direction == "down", count
 
 
-def _parse_steps_arg(raw: int | None, direction: bool | None) -> tuple[bool, int]:
-    """Support negative steps: lift -400 == ccw/up 400."""
-    if raw is None:
-        raise ValueError("steps required")
-    steps = int(raw)
-    if steps < 0:
-        return False if direction is None else direction, abs(steps)
-    if steps == 0:
-        return True, 1
-    return True if direction is None else direction, steps
-
-
-def _motor_label(axis_name: str, clockwise: bool) -> str:
+def _motor_label(axis_name: str, direction: str | bool, forward: bool) -> str:
+    if isinstance(direction, bool):
+        direction = "cw" if direction else "ccw"
     if axis_name == "lift":
         down_high = _env_bool("DIGIPATH_LIFT_DOWN_DIR_HIGH", "1")
-        if clockwise:
-            return "CW (DIR forward — down if DOWN_DIR_HIGH=1)" if down_high else "CW (DIR forward — up)"
-        return "CCW (DIR reverse — up if DOWN_DIR_HIGH=1)" if down_high else "CCW (DIR reverse — down)"
-    if clockwise:
-        return "CW (DIR forward)"
-    return "CCW (DIR reverse)"
+        motion = "down" if (forward == down_high) else "up"
+        return f"{direction.upper()} (DIR {'forward' if forward else 'reverse'} — {motion})"
+    return f"{direction.upper()} (DIR {'forward' if forward else 'reverse'})"
 
 
 def _build_axes(simulate: bool) -> tuple[LiftAxis, SortAxis]:
@@ -107,14 +92,14 @@ def _pause(secs: float, label: str = ""):
 def run_axis(
     axis,
     axis_name: str,
-    clockwise: bool,
+    direction: str | bool,
     steps: int,
     *,
     settle_secs: float,
     step_delay_us: int,
 ) -> int:
-    forward, count = _resolve_move(axis_name, clockwise, steps, axis)
-    label = _motor_label(axis_name, clockwise)
+    forward, count = _resolve_move(axis_name, direction, steps, axis)
+    label = _motor_label(axis_name, direction, forward)
     print(f"[Test] {axis_name.upper()} {label} — {count} steps (DIR forward={int(forward)})")
     _pause(settle_secs, f"before {axis_name} move")
 
@@ -161,10 +146,7 @@ def interactive_loop(lift: LiftAxis, sort_axis: SortAxis, *, settle_secs: float,
                 steps_val = int(steps_raw)
                 steps = abs(steps_val)
                 if steps_val < 0:
-                    if choice == "1":
-                        choice = "2"
-                    elif choice == "3":
-                        choice = "4"
+                    choice = {"1": "2", "2": "1", "3": "4", "4": "3"}.get(choice, choice)
             steps = max(1, min(steps, 50000))
         except ValueError:
             print("[Test] Invalid steps")
@@ -172,19 +154,19 @@ def interactive_loop(lift: LiftAxis, sort_axis: SortAxis, *, settle_secs: float,
 
         try:
             if choice == "1":
-                run_axis(lift, "lift", True, steps, settle_secs=settle_secs, step_delay_us=step_delay_us)
+                run_axis(lift, "lift", "down", steps, settle_secs=settle_secs, step_delay_us=step_delay_us)
             elif choice == "2":
-                run_axis(lift, "lift", False, steps, settle_secs=settle_secs, step_delay_us=step_delay_us)
+                run_axis(lift, "lift", "up", steps, settle_secs=settle_secs, step_delay_us=step_delay_us)
             elif choice == "3":
-                run_axis(sort_axis, "sort", True, steps, settle_secs=settle_secs, step_delay_us=step_delay_us)
+                run_axis(sort_axis, "sort", "cw", steps, settle_secs=settle_secs, step_delay_us=step_delay_us)
             elif choice == "4":
-                run_axis(sort_axis, "sort", False, steps, settle_secs=settle_secs, step_delay_us=step_delay_us)
+                run_axis(sort_axis, "sort", "ccw", steps, settle_secs=settle_secs, step_delay_us=step_delay_us)
             elif choice == "5":
-                run_axis(lift, "lift", True, steps, settle_secs=settle_secs, step_delay_us=step_delay_us)
-                run_axis(lift, "lift", False, steps, settle_secs=settle_secs, step_delay_us=step_delay_us)
+                run_axis(lift, "lift", "down", steps, settle_secs=settle_secs, step_delay_us=step_delay_us)
+                run_axis(lift, "lift", "up", steps, settle_secs=settle_secs, step_delay_us=step_delay_us)
             elif choice == "6":
-                run_axis(sort_axis, "sort", True, steps, settle_secs=settle_secs, step_delay_us=step_delay_us)
-                run_axis(sort_axis, "sort", False, steps, settle_secs=settle_secs, step_delay_us=step_delay_us)
+                run_axis(sort_axis, "sort", "cw", steps, settle_secs=settle_secs, step_delay_us=step_delay_us)
+                run_axis(sort_axis, "sort", "ccw", steps, settle_secs=settle_secs, step_delay_us=step_delay_us)
             else:
                 print("[Test] Unknown choice")
         except Exception as err:
@@ -286,7 +268,7 @@ def main() -> int:
         steps = int(args.steps)
         direction = args.direction
         if steps < 0:
-            direction = False
+            direction = {"cw": "ccw", "ccw": "cw", "down": "up", "up": "down"}[direction]
             steps = abs(steps)
         steps = max(1, min(steps, 50000))
         axis = lift if args.motor == "lift" else sort_axis

@@ -15,6 +15,16 @@ VENV_PY="$ROOT_DIR/.venv/bin/python"
 source "$SCRIPT_DIR/pi-venv-lib.sh"
 # shellcheck source=pi-apt-lib.sh
 source "$SCRIPT_DIR/pi-apt-lib.sh"
+if [[ -f "$SCRIPT_DIR/pi-load-env.sh" ]]; then
+  # shellcheck source=pi-load-env.sh
+  source "$SCRIPT_DIR/pi-load-env.sh"
+  [[ -f "$ROOT_DIR/.env" ]] && pi_load_env "$ROOT_DIR/.env" || true
+fi
+
+if [[ "${DIGIPATH_AUTO_INSTALL:-1}" == "0" ]] && [[ -x "$VENV_PY" ]] && "$VENV_PY" -c "import cv2, websocket, requests" 2>/dev/null; then
+  echo "[PiWS] Dependencies already installed (DIGIPATH_AUTO_INSTALL=0) — skipping apt/pip."
+  exit 0
+fi
 
 echo "[PiWS] Bootstrap: $ROOT_DIR"
 

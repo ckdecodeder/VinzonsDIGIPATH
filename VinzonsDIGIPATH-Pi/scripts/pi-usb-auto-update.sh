@@ -39,10 +39,10 @@ stop_existing_scanner() {
   pkill -KILL -f "pi_scanner_bridge.py" 2>/dev/null || true
 }
 
-if [[ -f "$LOCK" ]]; then
+exec 9>"$LOCK"
+if ! flock -n 9; then
   exit 0
 fi
-touch "$LOCK"
 trap 'rm -f "$LOCK"' EXIT
 
 log "USB insert detected — waiting for mount..."
@@ -214,66 +214,63 @@ log "Run user: $RUN_USER | Home: $USER_HOME"
 
 stop_existing_scanner
 mkdir -p "$(dirname "$DEST")"
-rm -rf "$DEST"
+STAGING="${DEST}.staging"
+BACKUP="${DEST}.prev"
+rm -rf "$STAGING" "$BACKUP"
+
 if command -v rsync >/dev/null 2>&1; then
-  rsync -a --delete --info=stats1 "$SRC"/ "$DEST"/ >>"$LOG" 2>&1
+  rsync -a --delete --exclude='.venv' --exclude='__pycache__' --info=stats1 "$SRC"/ "$STAGING"/ >>"$LOG" 2>&1
 else
-  cp -a "$SRC" "$DEST"
+  cp -a "$SRC" "$STAGING"
+  rm -rf "$STAGING/.venv" "$STAGING/__pycache__"
 fi
+
+# Preserve the Pi's working .env (API keys, backend URL, motor tuning) unless the Pi has none yet.
+if [[ -f "$DEST/.env" ]]; then
+  cp -a "$DEST/.env" "$STAGING/.env"
+  log "Preserved existing Desktop .env."
+fi
+
+if [[ ! -d "$STAGING" ]] || [[ ! -f "$STAGING/$MARKER_NEW" && ! -f "$STAGING/$MARKER_OLD" ]]; then
+  log "ERROR: Staging copy incomplete — keeping existing $DEST untouched."
+  rm -rf "$STAGING"
+  exit 1
+fi
+
+# Normalize CRLF and script permissions in staging without executing untrusted USB scripts as root.
+while IFS= read -r -d '' file; do
+  sed -i 's/\r$//' "$file" 2>/dev/null || true
+  [[ "$file" == *.sh ]] && chmod +x "$file" 2>/dev/null || true
+done < <(find "$STAGING" \( -name '*.sh' -o -name '.env' -o -name 'pi_ws_scanner.env' -o -name 'pi_ws_scanner.env.example' \) -print0 2>/dev/null)
+
+# Keep existing Pi .venv when available so offline updates do not need pip/apt.
+if [[ -d "$DEST/.venv" ]]; then
+  mv "$DEST/.venv" "$STAGING/.venv"
+fi
+
+if [[ -d "$DEST" ]]; then
+  mv "$DEST" "$BACKUP"
+fi
+mv "$STAGING" "$DEST"
+rm -rf "$BACKUP"
 chown -R "$RUN_USER:$RUN_USER" "$DEST" 2>/dev/null || true
 
-# .venv from Windows/USB will not work on Pi — always recreate on bootstrap.
-rm -rf "$DEST/.venv"
-log "Removed .venv from copy (Pi will recreate locally)."
-if [[ ! -d "$DEST" ]]; then
-  log "ERROR: Destination folder missing after copy: $DEST"
-  exit 1
-fi
-if [[ ! -f "$DEST/$MARKER_NEW" && ! -f "$DEST/$MARKER_OLD" ]]; then
-  log "ERROR: Marker file missing in destination after copy."
-  exit 1
-fi
-
-calc_stats() {
-  local dir="$1"
-  local file_count
-  local total_bytes
-  file_count="$(find "$dir" -type f 2>/dev/null | wc -l | tr -d ' ')"
-  total_bytes="$(find "$dir" -type f -printf '%s\n' 2>/dev/null | awk '{s+=$1} END {print s+0}')"
-  echo "${file_count}:${total_bytes}"
-}
-
-SRC_STATS="$(calc_stats "$SRC")"
-DEST_STATS="$(calc_stats "$DEST")"
-log "Source stats: ${SRC_STATS}"
-log "Dest stats:   ${DEST_STATS}"
-if [[ "$SRC_STATS" != "$DEST_STATS" ]]; then
-  log "WARN: Copy stats mismatch (src=$SRC_STATS dest=$DEST_STATS)."
-  if [[ -f "$DEST/$MARKER_NEW" || -f "$DEST/$MARKER_OLD" ]]; then
-    log "Marker file present — continuing with eject anyway."
-  else
-    log "ERROR: Copy integrity check failed. Skip eject."
-    exit 1
-  fi
-fi
-
 sync
-sleep 2
+sleep 1
 
-if [[ -f "$DEST/fix-pi-scripts.sh" ]]; then
-  sudo -u "$RUN_USER" bash "$DEST/fix-pi-scripts.sh" >>"$LOG" 2>&1 || true
-fi
+log "USB copy complete (atomic swap done)."
 
-log "USB copy complete (overwrite done)."
-
-# Restart from Desktop BEFORE eject — otherwise unmount kills a scanner still running from USB.
-if [[ -f "$DEST/scripts/pi-restart-ws-scanner.sh" ]]; then
-  log "Restarting scanner from Desktop (before USB eject)..."
+# Restart using only the already-installed root helper (never execute scripts straight from USB as root).
+if command -v digipath-ws-restart >/dev/null 2>&1; then
+  log "Restarting scanner from Desktop via installed digipath-ws-restart..."
   DIGIPATH_USER="$RUN_USER" DIGIPATH_WS_DIR="$DEST" \
-    bash "$DEST/scripts/pi-restart-ws-scanner.sh" >>"$LOG" 2>&1 || true
+    digipath-ws-restart >>"$LOG" 2>&1 || true
+  sleep 2
+elif systemctl list-unit-files digipath-ws-scanner.service >/dev/null 2>&1; then
+  systemctl restart digipath-ws-scanner.service >>"$LOG" 2>&1 || true
   sleep 2
 else
-  log "WARN: pi-restart-ws-scanner.sh missing — scanner not restarted."
+  log "WARN: No installed restart helper or systemd unit — start scanner manually from Desktop."
 fi
 
 if [[ -n "$USB_MOUNT" ]]; then
@@ -282,9 +279,8 @@ else
   eject_usb_source "$SRC" || true
 fi
 
-# Safety net: if unmount still killed the process, start again from Desktop.
-if [[ -f "$DEST/scripts/pi-usb-ensure-scanner.sh" ]]; then
+if command -v digipath-usb-ensure-scanner >/dev/null 2>&1; then
   sleep 2
   DIGIPATH_USER="$RUN_USER" DIGIPATH_WS_DIR="$DEST" \
-    bash "$DEST/scripts/pi-usb-ensure-scanner.sh" >>"$LOG" 2>&1 || true
+    digipath-usb-ensure-scanner >>"$LOG" 2>&1 || true
 fi

@@ -100,9 +100,9 @@ class HallSensorBank:
         self._inputs_by_bcm: dict[int, object] = {}
         self._sim_state: dict[int, bool] = {sid: False for sid in self.pin_map}
         self._filter_samples = max(1, _env_int("DIGIPATH_HALL_FILTER_SAMPLES", 5))
-        # One miss allowed: at the edge of the magnet's range the output flickers.
+        # Allow two missed samples so weak or brief sensor triggers register more easily.
         self._filter_required = max(1, min(self._filter_samples, _env_int(
-            "DIGIPATH_HALL_FILTER_REQUIRED", self._filter_samples - 1
+            "DIGIPATH_HALL_FILTER_REQUIRED", self._filter_samples - 2
         )))
         self._filter_spacing_secs = max(0, _env_int("DIGIPATH_HALL_FILTER_SPACING_US", 250)) / 1_000_000.0
 

@@ -8,6 +8,7 @@ phones show a "Sign in to network" prompt after joining the Pi hotspot.
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -23,6 +24,7 @@ HOTSPOT_CON_NAME = os.environ.get("DIGIPATH_WIFI_HOTSPOT_CON", "digipath-setup")
 DEVICE_LABEL = os.environ.get("DIGIPATH_DEVICE_ID", "DigiPath Scanner").strip() or "DigiPath Scanner"
 SCAN_TIMEOUT_SECS = int(os.environ.get("DIGIPATH_WIFI_SCAN_TIMEOUT", "25"))
 CONNECT_TIMEOUT_SECS = int(os.environ.get("DIGIPATH_WIFI_CONNECT_TIMEOUT", "90"))
+SCAN_CACHE_FILE = os.environ.get("DIGIPATH_WIFI_SCAN_CACHE", "/run/digipath-wifi-scan.txt")
 
 CAPTIVE_HINT_PATHS = {
     "/generate_204",
@@ -38,7 +40,9 @@ CAPTIVE_HINT_PATHS = {
 
 _shutdown_lock = threading.Lock()
 _shutdown_requested = False
-_hotspot_lock = threading.Lock()
+_hotspot_lock = threading.RLock()
+_connect_lock = threading.Lock()
+_connect_state: dict[str, object] = {"connecting": False, "error": ""}
 
 
 def hotspot_env() -> tuple[str, str, str]:
@@ -144,21 +148,16 @@ def stop_hotspot() -> None:
     run_cmd(nmcli_base() + ["connection", "delete", con_name], timeout=15)
 
 
-def scan_wifi_networks() -> list[dict[str, str | int]]:
-    stop_hotspot()
-    time.sleep(1.5)
-    result = run_cmd(
-        nmcli_base() + ["-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "yes"],
-        timeout=SCAN_TIMEOUT_SECS,
-    )
-    networks: dict[str, dict[str, str | int]] = {}
-    for line in result.stdout.splitlines():
+def parse_nmcli_networks(raw_stdout: str) -> list[dict[str, str | int | bool]]:
+    networks: dict[str, dict[str, str | int | bool]] = {}
+    for line in (raw_stdout or "").splitlines():
         if not line.strip():
             continue
-        parts = line.split(":")
+        # nmcli -t escapes literal colons inside SSIDs as \:
+        parts = re.split(r"(?<!\\):", line)
         if len(parts) < 3:
             continue
-        ssid = parts[0].strip()
+        ssid = parts[0].replace(r"\:", ":").replace(r"\\", "\\").strip()
         if not ssid:
             continue
         try:
@@ -175,8 +174,40 @@ def scan_wifi_networks() -> list[dict[str, str | int]]:
                 "secured": secured,
             }
     ordered = sorted(networks.values(), key=lambda row: int(row["signal"]), reverse=True)
-    start_hotspot()
     return ordered[:40]
+
+
+def load_cached_networks() -> list[dict[str, str | int | bool]]:
+    try:
+        with open(SCAN_CACHE_FILE, encoding="utf-8") as handle:
+            return parse_nmcli_networks(handle.read())
+    except OSError:
+        return []
+
+
+def _save_cached_networks(raw_stdout: str) -> None:
+    try:
+        with open(SCAN_CACHE_FILE, "w", encoding="utf-8") as handle:
+            handle.write(raw_stdout or "")
+    except OSError:
+        pass
+
+
+def scan_wifi_networks(*, rescan: bool = False) -> list[dict[str, str | int | bool]]:
+    if not rescan:
+        return load_cached_networks()
+    with _hotspot_lock:
+        stop_hotspot()
+        try:
+            time.sleep(1.5)
+            result = run_cmd(
+                nmcli_base() + ["-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "yes"],
+                timeout=SCAN_TIMEOUT_SECS,
+            )
+            _save_cached_networks(result.stdout)
+            return parse_nmcli_networks(result.stdout)
+        finally:
+            start_hotspot()
 
 
 def connect_wifi(ssid: str, password: str | None) -> tuple[bool, str]:
@@ -184,28 +215,59 @@ def connect_wifi(ssid: str, password: str | None) -> tuple[bool, str]:
     if not ssid:
         return False, "WiFi name is required."
 
-    stop_hotspot()
-    time.sleep(2)
+    with _hotspot_lock:
+        stop_hotspot()
+        time.sleep(2)
 
-    args = nmcli_base() + ["device", "wifi", "connect", ssid]
-    if password:
-        args += ["password", password]
+        args = nmcli_base() + ["device", "wifi", "connect", ssid]
+        if password:
+            args += ["password", password]
 
-    result = run_cmd(args, timeout=CONNECT_TIMEOUT_SECS)
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "Connection failed.").strip()
-        detail = re.sub(r"\s+", " ", detail)
+        try:
+            result = run_cmd(args, timeout=CONNECT_TIMEOUT_SECS)
+        except subprocess.TimeoutExpired:
+            start_hotspot()
+            return False, "Connection timed out."
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "Connection failed.").strip()
+            detail = re.sub(r"\s+", " ", detail)
+            start_hotspot()
+            return False, detail[:240]
+
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if wifi_client_connected():
+                return True, "Connected."
+            time.sleep(1)
+
         start_hotspot()
-        return False, detail[:240]
+        return False, "Connected command succeeded but WiFi did not become active."
 
-    deadline = time.time() + 20
-    while time.time() < deadline:
-        if wifi_client_connected():
-            return True, "Connected."
-        time.sleep(1)
 
-    start_hotspot()
-    return False, "Connected command succeeded but WiFi did not become active."
+def start_connect_wifi_async(ssid: str, password: str | None) -> bool:
+    with _connect_lock:
+        if _connect_state["connecting"]:
+            return False
+        _connect_state["connecting"] = True
+        _connect_state["error"] = ""
+
+    def _worker() -> None:
+        # Let the HTTP 200 reach the phone before tearing down the hotspot radio.
+        time.sleep(0.6)
+        try:
+            ok, message = connect_wifi(ssid, password)
+        except Exception as err:
+            ok, message = False, str(err)[:240]
+        with _connect_lock:
+            _connect_state["connecting"] = False
+            _connect_state["error"] = "" if ok else message
+        if ok:
+            request_shutdown()
+        else:
+            log(f"WiFi connect failed: {message}")
+
+    threading.Thread(target=_worker, daemon=True, name="wifi-connect").start()
+    return True
 
 
 def request_shutdown() -> None:
@@ -258,7 +320,6 @@ def service_row(label: str, unit: str) -> dict[str, str | bool]:
         }
     enabled = unit_prop(unit, "is-enabled")
     active = unit_prop(unit, "is-active")
-    ok = enabled in {"enabled", "static"} and active == "active"
     if active == "active":
         text = "On · auto-start enabled" if enabled in {"enabled", "static"} else f"On ({enabled})"
         state = "ok"
@@ -283,6 +344,9 @@ def collect_system_status() -> dict:
     scanner_running = scanner_process_running()
     usb_hook = os.path.isfile("/usr/local/bin/digipath-usb-update")
     backend = os.environ.get("DIGIPATH_BACKEND_BASE_URL", "").strip() or "(not set)"
+    ap_on = hotspot_active()
+    with _connect_lock:
+        connect_error = str(_connect_state.get("error") or "")
 
     rows = [
         {
@@ -314,10 +378,10 @@ def collect_system_status() -> dict:
         {
             "label": "Pi hotspot",
             "installed": True,
-            "enabled": hotspot_active(),
-            "active": hotspot_active(),
-            "state": "ok" if hotspot_active() else "warn",
-            "text": "On (DigiPath-Setup)" if hotspot_active() else "Off",
+            "enabled": ap_on,
+            "active": ap_on,
+            "state": "ok" if ap_on else "warn",
+            "text": "On (DigiPath-Setup)" if ap_on else "Off",
         },
     ]
 
@@ -326,6 +390,7 @@ def collect_system_status() -> dict:
         "backend": backend,
         "office_wifi": office_wifi,
         "scanner_running": scanner_running,
+        "last_connect_error": connect_error,
         "services": rows,
         "install_hint": "On Pi run: sudo bash scripts/pi-install-all.sh",
     }
@@ -510,7 +575,7 @@ def html_page() -> bytes:
     <div class="hero">
       <div class="badge">DigiPath Setup</div>
       <h1>Connect or change WiFi</h1>
-      <p>Device: <strong>{DEVICE_LABEL}</strong></p>
+      <p>Device: <strong>{html.escape(DEVICE_LABEL)}</strong></p>
       <ol class="steps">
         <li>Stay on this DigiPath-Setup hotspot.</li>
         <li>Pick / change the office WiFi below.</li>
@@ -564,10 +629,21 @@ def html_page() -> bytes:
       try {{
         const response = await fetch('/api/system-status');
         const data = await response.json();
-        systemStatus.innerHTML = (data.services || []).map((row) => (
-          '<div class="status-row"><strong>' + row.label + '</strong>' +
-          '<span class="pill ' + pillClass(row.state) + '">' + row.text + '</span></div>'
-        )).join('');
+        systemStatus.replaceChildren();
+        (data.services || []).forEach((row) => {{
+          const wrap = document.createElement('div');
+          wrap.className = 'status-row';
+          const label = document.createElement('strong');
+          label.textContent = row.label || '';
+          const pill = document.createElement('span');
+          pill.className = 'pill ' + pillClass(row.state);
+          pill.textContent = row.text || '';
+          wrap.append(label, pill);
+          systemStatus.appendChild(wrap);
+        }});
+        if (data.last_connect_error && !statusEl.textContent) {{
+          setStatus('Previous attempt failed: ' + data.last_connect_error, 'error');
+        }}
         const needsInstall = (data.services || []).some((row) => row.state === 'not_installed' || row.state === 'bad');
         installHint.textContent = needsInstall
           ? (data.install_hint || '') + ' · Backend: ' + (data.backend || '')
@@ -583,9 +659,12 @@ def html_page() -> bytes:
     }}
 
     function renderNetworks(networks) {{
-      networkList.innerHTML = '';
+      networkList.replaceChildren();
       if (!networks.length) {{
-        networkList.innerHTML = '<div class="network-meta">No networks found. You can type the WiFi name manually.</div>';
+        const empty = document.createElement('div');
+        empty.className = 'network-meta';
+        empty.textContent = 'No cached networks yet. Tap "Scan nearby networks" or type the WiFi name manually.';
+        networkList.appendChild(empty);
         return;
       }}
       networks.forEach((network) => {{
@@ -609,18 +688,26 @@ def html_page() -> bytes:
       }});
     }}
 
-    async function scanNetworks() {{
+    async function loadNetworks(rescan) {{
       scanBtn.disabled = true;
       connectBtn.disabled = true;
-      setStatus('Scanning… hotspot may pause for a few seconds.', '');
+      if (rescan) {{
+        setStatus('Scanning… hotspot will pause briefly. Rejoin DigiPath-Setup if disconnected.', '');
+      }}
       try {{
-        const response = await fetch('/api/networks');
+        const response = await fetch(rescan ? '/api/networks?rescan=1' : '/api/networks');
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'Scan failed');
         renderNetworks(data.networks || []);
-        setStatus('Tap a network or type the name manually.', 'ok');
+        if ((data.networks || []).length) {{
+          setStatus('Tap a network or type the name manually.', 'ok');
+        }}
       }} catch (error) {{
-        setStatus(error.message || 'Scan failed', 'error');
+        if (rescan) {{
+          setStatus('Hotspot paused to scan. Rejoin DigiPath-Setup and reload to see the refreshed list.', '');
+        }} else {{
+          setStatus(error.message || 'Could not load networks', 'error');
+        }}
       }} finally {{
         scanBtn.disabled = false;
         connectBtn.disabled = false;
@@ -636,7 +723,7 @@ def html_page() -> bytes:
       }}
       connectBtn.disabled = true;
       scanBtn.disabled = true;
-      setStatus('Connecting… this can take up to a minute.', '');
+      setStatus('Sending credentials to scanner…', '');
       try {{
         const response = await fetch('/api/connect', {{
           method: 'POST',
@@ -645,7 +732,7 @@ def html_page() -> bytes:
         }});
         const data = await response.json();
         if (!response.ok || !data.ok) throw new Error(data.error || 'Connection failed');
-        setupCard.innerHTML = '<div class="success"><h2>Connected!</h2><p>Hotspot is turning off. You can disconnect from this Pi WiFi and use the scanner on your office network.</p></div>';
+        setupCard.innerHTML = '<div class="success"><h2>Connecting!</h2><p>The hotspot is turning off while the scanner joins your office WiFi. If the password was wrong, DigiPath-Setup will reappear in about a minute.</p></div>';
       }} catch (error) {{
         setStatus(error.message || 'Connection failed', 'error');
         connectBtn.disabled = false;
@@ -661,11 +748,11 @@ def html_page() -> bytes:
       }}
     }}
     ssidInput.addEventListener('input', updateSelection);
-    scanBtn.addEventListener('click', scanNetworks);
+    scanBtn.addEventListener('click', () => loadNetworks(true));
     connectBtn.addEventListener('click', connectWifi);
     refreshSystemStatus();
     setInterval(refreshSystemStatus, 5000);
-    scanNetworks();
+    loadNetworks(false);
   </script>
 </body>
 </html>"""
@@ -695,15 +782,22 @@ class ProvisionHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _read_json(self) -> dict:
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        raw = self.rfile.read(length) if length > 0 else b"{}"
         try:
-            return json.loads(raw.decode("utf-8"))
-        except json.JSONDecodeError:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except ValueError:
+            return {}
+        if length <= 0 or length > 16384:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+            return parsed if isinstance(parsed, dict) else {}
+        except (UnicodeDecodeError, json.JSONDecodeError):
             return {}
 
     def do_GET(self) -> None:
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
         if path in CAPTIVE_HINT_PATHS:
             self._redirect_home()
             return
@@ -716,9 +810,10 @@ class ProvisionHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/networks":
             try:
-                networks = scan_wifi_networks()
-                # Hotspot is down during scan; page reload reconnects user if needed.
-                self._send(200, json.dumps({"networks": networks}).encode("utf-8"), "application/json")
+                query = parse_qs(parsed.query)
+                rescan = (query.get("rescan", ["0"])[0] or "0").lower() in ("1", "true", "yes")
+                networks = scan_wifi_networks(rescan=rescan)
+                self._send(200, json.dumps({"networks": networks, "cached": not rescan}).encode("utf-8"), "application/json")
             except Exception as exc:
                 self._send(500, json.dumps({"error": str(exc)}).encode("utf-8"), "application/json")
             return
@@ -734,20 +829,21 @@ class ProvisionHandler(BaseHTTPRequestHandler):
             return
 
         payload = self._read_json()
-        ssid = str(payload.get("ssid", ""))
-        password = str(payload.get("password", "")).strip() or None
-
-        ok, message = connect_wifi(ssid, password)
-        if ok:
-            request_shutdown()
-            self._send(200, json.dumps({"ok": True, "message": message}).encode("utf-8"), "application/json")
+        ssid = str(payload.get("ssid", "")).strip()
+        raw_password = payload.get("password")
+        password = raw_password if isinstance(raw_password, str) and raw_password != "" else None
+        if not ssid:
+            self._send(400, json.dumps({"ok": False, "error": "WiFi name is required."}).encode("utf-8"), "application/json")
             return
 
-        self._send(400, json.dumps({"ok": False, "error": message}).encode("utf-8"), "application/json")
+        if not start_connect_wifi_async(ssid, password):
+            self._send(409, json.dumps({"ok": False, "error": "Connection already in progress."}).encode("utf-8"), "application/json")
+            return
+        self._send(200, json.dumps({"ok": True, "message": "Connecting..."}).encode("utf-8"), "application/json")
 
 
 def force_hotspot_enabled() -> bool:
-    return os.environ.get("DIGIPATH_WIFI_FORCE_HOTSPOT", "1").strip().lower() not in {"0", "false", "no"}
+    return os.environ.get("DIGIPATH_WIFI_FORCE_HOTSPOT", "0").strip().lower() not in {"0", "false", "no"}
 
 
 def main() -> int:
@@ -789,7 +885,7 @@ def main() -> int:
             if wifi_client_connected() and not hotspot_active():
                 log("Office WiFi connection detected.")
                 break
-            time.sleep(0.5)
+            time.sleep(2.0)
     except KeyboardInterrupt:
         log("Interrupted.")
     finally:

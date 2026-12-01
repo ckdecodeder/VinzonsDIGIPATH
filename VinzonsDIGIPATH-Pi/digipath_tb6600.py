@@ -59,7 +59,11 @@ class Tb6600Axis:
         self._last_step_end = 0.0
         self._ramp_index = 0
         self._ramp_steps = max(0, _env_int("DIGIPATH_MOTOR_RAMP_STEPS", 160))
-        self._ramp_start_factor = max(1.0, float(os.environ.get("DIGIPATH_MOTOR_RAMP_START_FACTOR", "3")))
+        try:
+            ramp_factor = float(os.environ.get("DIGIPATH_MOTOR_RAMP_START_FACTOR", "3"))
+        except (TypeError, ValueError):
+            ramp_factor = 3.0
+        self._ramp_start_factor = max(1.0, ramp_factor)
         self._continue_gap_secs = 0.05
 
         if simulate:
@@ -73,14 +77,18 @@ class Tb6600Axis:
         self._pul_pin = getattr(self._pul, "pin", None)
         self._dir = OutputDevice(self.dir_bcm, active_high=True, initial_value=False)
         if self.ena_bcm > 0:
-            if self.signal_sink:
-                initial = False if ena_active_low else True
-            else:
-                initial = True if ena_active_low else False
-            self._ena = OutputDevice(self.ena_bcm, active_high=True, initial_value=initial)
+            # Start disabled in both source and sink modes.
+            disabled_high = True if (self.signal_sink or self.ena_active_low) else False
+            self._ena = OutputDevice(self.ena_bcm, active_high=True, initial_value=disabled_high)
 
     def close(self):
-        for dev in (self._pul, self._dir, self._ena):
+        if self._ena:
+            try:
+                self.set_enabled(False)
+                self._ena.close()
+            except Exception:
+                pass
+        for dev in (self._pul, self._dir):
             if not dev:
                 continue
             try:

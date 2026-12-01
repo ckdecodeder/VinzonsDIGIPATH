@@ -9,8 +9,10 @@ fi
 while IFS= read -r -d '' file; do
   if [[ -f "$file" ]]; then
     sed -i 's/\r$//' "$file"
-    chmod +x "$file" 2>/dev/null || true
+    if [[ "$file" == *.sh ]]; then
+      chmod +x "$file" 2>/dev/null || true
+    fi
     echo "fixed $file"
   fi
-done < <(find "$SCRIPT_DIR" "$ROOT_DIR" \( -name '*.sh' -o -name '.env' -o -name 'pi_ws_scanner.env' -o -name 'pi_ws_scanner.env.example' \) -print0 2>/dev/null)
+done < <(find "$ROOT_DIR" \( -name '*.sh' -o -name '.env' -o -name 'pi_ws_scanner.env' -o -name 'pi_ws_scanner.env.example' \) -print0 2>/dev/null)
 echo "Done. Run: bash scripts/ws.sh"

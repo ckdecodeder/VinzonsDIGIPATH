@@ -91,13 +91,13 @@ Description=DigiPath WiFi hotspot setup portal
 After=NetworkManager.service network.target
 Wants=NetworkManager.service
 Before=digipath-ws-scanner.service digipath-scanner.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
 Type=simple
 Restart=on-failure
 RestartSec=20
-StartLimitIntervalSec=120
-StartLimitBurst=5
 EnvironmentFile=-$DEST/.env
 EnvironmentFile=-/etc/digipath-scanner.env
 ExecStart=/bin/bash $DEST/scripts/pi-wifi-provision.sh
@@ -108,8 +108,9 @@ WantedBy=multi-user.target
 EOF
 
 mkdir -p "$(dirname "$DISPATCHER_FILE")"
-cat > "$DISPATCHER_FILE" <<'DISPATCHER'
-#!/bin/bash
+{
+  printf '#!/bin/bash\nDEST=%q\n' "$DEST"
+  cat <<'DISPATCHER'
 IFACE="${1:-}"
 ACTION="${2:-}"
 
@@ -127,10 +128,14 @@ if [[ -f /run/digipath-wifi-provisioning.lock ]]; then
   exit 0
 fi
 
-# FORCE_HOTSPOT=1 → always reopen setup AP when office WiFi drops,
-# even if another path still has internet.
-FORCE_HOTSPOT="$(grep -E '^DIGIPATH_WIFI_FORCE_HOTSPOT=' /etc/digipath-scanner.env 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"' || true)"
-FORCE_HOTSPOT="${FORCE_HOTSPOT:-1}"
+FORCE_HOTSPOT=""
+for env_file in "$DEST/.env" "/etc/digipath-scanner.env"; do
+  if [[ -f "$env_file" ]]; then
+    FORCE_HOTSPOT="$(grep -E '^DIGIPATH_WIFI_FORCE_HOTSPOT=' "$env_file" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"\r' || true)"
+    [[ -n "$FORCE_HOTSPOT" ]] && break
+  fi
+done
+FORCE_HOTSPOT="${FORCE_HOTSPOT:-0}"
 
 if [[ "$FORCE_HOTSPOT" == "0" || "$FORCE_HOTSPOT" == "false" || "$FORCE_HOTSPOT" == "no" ]]; then
   if nmcli -t -f NAME,TYPE connection show --active 2>/dev/null | grep -q "802-11-wireless"; then
@@ -145,6 +150,7 @@ if systemctl is-enabled digipath-wifi-provision.service >/dev/null 2>&1; then
   systemctl restart digipath-wifi-provision.service >/dev/null 2>&1 || true
 fi
 DISPATCHER
+} > "$DISPATCHER_FILE"
 chmod 755 "$DISPATCHER_FILE"
 
 systemctl daemon-reload

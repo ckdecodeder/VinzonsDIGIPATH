@@ -54,6 +54,9 @@ elif [[ -f "$ROOT_DIR/scripts/pi-install-usb-hook.sh" ]]; then
 fi
 
 bash "$DEST/scripts/pi-bootstrap-ws.sh"
+if [[ -d "$DEST/.venv" ]]; then
+  chown -R "${RUN_USER}:${RUN_USER}" "$DEST/.venv"
+fi
 
 cat > "$SERVICE_FILE" <<EOF
 [Unit]
@@ -67,7 +70,6 @@ User=${RUN_USER}
 WorkingDirectory=${DEST}
 # Do NOT rely on EnvironmentFile alone (.env JSON / UTF-8 BOM can make systemd skip it).
 # pi-run-ws-scanner.sh loads .env the same way as test-motors.sh.
-ExecStartPre=/bin/bash ${DEST}/scripts/pi-bootstrap-ws.sh
 ExecStart=/bin/bash ${DEST}/scripts/pi-run-ws-scanner.sh
 Restart=always
 RestartSec=5

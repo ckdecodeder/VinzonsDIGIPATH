@@ -37,6 +37,46 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-12-01] — Fix VinzonsDIGIPATH-Pi audit findings (security, WiFi portal, motors, WS, scripts)
+
+- **Type / state:** FIX / LOCAL on `main` based on `83f951f` (uncommitted local checkout).
+- **Author / time:** Antigravity; 2026-12-01 19:29 Asia/Manila
+- **Request / reason:** User authorized fixing the findings from the `/ponytail-audit` + `/ponytail-review` report on `VinzonsDIGIPATH-Pi/` in Ponytail mode (smallest complete fixes).
+- **Branch / revision:** `main` based on `83f951f`.
+- **Changes / files:**
+  - `VinzonsDIGIPATH-Pi/digipath_tb6600.py`: fixed TB6600 sink-mode `ENA` initial state (starts disabled in both source and sink modes), called `set_enabled(False)` before closing `_ena` in `close()`, and guarded `DIGIPATH_MOTOR_RAMP_START_FACTOR` float parsing.
+  - `VinzonsDIGIPATH-Pi/digipath_mechanism.py`: fixed door release timer to use `self.door_release_secs` instead of `self.door_debounce_secs`; guarded `close()` with `_motion_lock` after joining both `_door_thread` and `_door_move_thread`; guarded `return_to_main()` with `_motion_lock`; replaced `_move_idle()` recursion with an iterative loop; removed unused dead helpers (`prepare_for_capture`, `go_to_capture`, `on_door_closed`, `run_post_upload_sort`, `mechanism_prepare_for_capture`, `mechanism_start_sort_async`, `_sort_thread`, `_door_was_closed`, `_on_door_closed`, `sort_max_steps`).
+  - `VinzonsDIGIPATH-Pi/digipath_motor_test.py`: fixed `cw`/`ccw` vs `up`/`down` direction mapping and labels when `DIGIPATH_LIFT_DOWN_DIR_HIGH=0`, fixed interactive negative-step reversal for choices 1–4, removed dead `_parse_steps_arg`, and removed broken `lift -400` docstring example.
+  - `VinzonsDIGIPATH-Pi/pi_wifi_provision.py`: restored `HEAD` XSS (`textContent`), readable `.network-item` text color, focus ring, `aria-live`, and `updateSelection`; added `html.escape(DEVICE_LABEL)` and safe DOM rendering for system status; served pre-hotspot cached WiFi list on `/api/networks` (no hotspot drop on page load) with `try/finally` under `_hotspot_lock` for `?rescan=1`; switched `POST /api/connect` to respond `200` before stopping the hotspot asynchronously and surfaced failed-connect errors in status; preserved leading/trailing spaces in passwords; parsed `nmcli -t` escaped colons; capped `_read_json()` body size; defaulted `force_hotspot_enabled()` to `False`; cached `hotspot_active()` once per status call and reduced main loop polling from `0.5s` to `2.0s`.
+  - `VinzonsDIGIPATH-Pi/pi_ws_scanner.py`: serialized all `ws.send()` writes with `_ws_send_lock` via `_ws_send()`; fixed `_frame_looks_corrupt()` so white documents on dark trays are not rejected as corrupt and added sharpest-frame fallback in `read_sharpest_frame()`; removed per-frame `os.dup2` `stderr` hijack; added `X-Tunnel-Authorization` to `DEVICE_HEADERS`; guarded shared camera-light state/probe dicts/lists with `_camera_light_state_lock`; defaulted `DIGIPATH_CAMERA_LIGHT_PROBE_SECS` to `0` and omitted `cameraHw`/`cameraXu` from 5s heartbeats (`cameraHw` still sent on `device_connected`); honored `AUTO_CROP_MAX_MISSES`; removed unreachable WS text queue/idle `ws_sender_worker` thread and dead functions/constants; wrapped background HTTP status/enrich `PUT`s in `try/except` and moved unsupported-command reporting off the WS thread; precomputed `_SHADOW_LIFT_LUT`, eliminated double JPEG decode in `_prepare_vision_jpeg()`, and switched `ws_url()` to `.removesuffix("/api")`.
+  - `VinzonsDIGIPATH-Pi/scripts/` & config: hardened `pi-usb-auto-update.sh` (atomic `flock`, staging copy, preserve existing `.env` and `.venv`, atomic swap, stopped executing untrusted USB scripts as `root`); fixed `pi-install-ws-service.sh` (`.venv` ownership + removed offline-blocking `ExecStartPre`); made `pi-bootstrap-ws.sh` honor `DIGIPATH_AUTO_INSTALL=0`; fixed `pi-install-wifi-provision.sh` (moved `StartLimit*` to `[Unit]`, read `$DEST/.env` first in dispatcher with default `0`, safe quoted heredoc); fixed `pi-wifi-provision.sh` (`.env` lookup priority, pre-hotspot WiFi scan cache, non-zero exit on portal failure); honored `DIGIPATH_USER` in `pi-install-usb-hook.sh`; guarded `install_and_start_systemd` and stopped systemd before `pkill` in `pi-restart-ws-scanner.sh`; restricted `chmod +x` to `*.sh` in `fix-pi-scripts.sh`; removed dead apt helpers in `pi-apt-lib.sh`; removed duplicate/unused keys in `pi_ws_scanner.env.example`; deleted `VinzonsDIGIPATH-Pi/__pycache__/`.
+  - Added `VinzonsDIGIPATH-Pi/test_pi_scanner.py` (13 unit tests).
+- **Data / configuration impact:** None (`VinzonsDIGIPATH-Pi/.env` left untouched; no live DB or Pi deployment changes).
+- **Backup / recovery evidence:** Local checkout only; no live Pi deployment performed.
+- **Validation:**
+  - `python -B -m unittest -v VinzonsDIGIPATH-Pi\test_pi_scanner.py`: **13/13 passed** (`0` failed, `0` skipped, `3.48s`).
+  - Python `ast.parse` across all 8 `.py` files in `VinzonsDIGIPATH-Pi/`: **8/8 valid**.
+  - Simulated CLI checks: `digipath_motor_test.py --simulate --settle 0 --step-delay-us 10 lift cw 5` and `digipath_hall_test.py --simulate --once` passed.
+  - Verified all 18 `.sh` scripts use LF line endings and `VinzonsDIGIPATH-Pi/__pycache__/` is removed.
+  - Limits: `bash -n` could not run inside Windows sandbox (MSYS2 Git Bash blocked by sandbox `NtCreateDirectoryObject`); live Raspberry Pi hardware (GPIO/TB6600, YS-27 halls, webcam V4L2/HID, NetworkManager, systemd) was not executed on Windows.
+- **Publication / deployment:** Local checkout only; no commit, push, or Pi deployment.
+- **Rollback:** Revert the edited files in `VinzonsDIGIPATH-Pi/` and delete `VinzonsDIGIPATH-Pi/test_pi_scanner.py`.
+- **Outstanding / next action:** Decide how to reconcile Git (`raspberry_pi/` deleted vs `VinzonsDIGIPATH-Pi/` untracked), then copy `VinzonsDIGIPATH-Pi/` to the Pi Desktop and rerun `sudo bash scripts/pi-install-all.sh` so the updated systemd units, udev/USB helpers, and NetworkManager dispatcher are installed on the Pi.
+
+## [2026-12-01] — Audit and review of `VinzonsDIGIPATH-Pi` Raspberry Pi package
+
+- **Type / state:** AUDIT / LOCAL on `main` based on `83f951f` (read-only code audit; no application, hardware, config, or Git branch changes).
+- **Author / time:** Antigravity; 2026-12-01 19:10 Asia/Manila
+- **Request / reason:** User requested `/ponytail-audit` and `/ponytail-review` on `VinzonsDIGIPATH-Pi/` (the folder copied from the Raspberry Pi).
+- **Branch / revision:** `main` at `83f951f` (working tree shows `raspberry_pi/` deleted and `VinzonsDIGIPATH-Pi/` untracked; `VinzonsDIGIPATH-Pi/.env` and `__pycache__/` matched by `.gitignore`).
+- **Changes / files:** Updated only `CHANGELOG.md`. Inspected all 7 Python modules (`7,700` lines), all 18 shell scripts (`1,536` lines), env templates, and README in `VinzonsDIGIPATH-Pi/`, diffed against `HEAD:raspberry_pi/`, and cross-checked backend contracts in `backend/routes/devices.js`, `backend/services/devicePresence.js`, and `backend/ws/realtimeHub.js`.
+- **Data / configuration impact:** None (read-only inspection; `.env` secret values were not read or logged).
+- **Backup / recovery evidence:** Not applicable (no code or data modified).
+- **Validation:** Read-only static audit, `ast.parse` syntax check on all 7 Python files (`7/7` valid), repo-wide grep for unused symbols, and `git check-ignore -v VinzonsDIGIPATH-Pi/.env` (confirmed ignored by `*.env`). Live Raspberry Pi hardware, GPIO/TB6600, YS-27 halls, webcam, and NetworkManager runtime were not executed on Windows.
+- **Publication / deployment:** None.
+- **Rollback:** Remove this changelog entry to reverse.
+- **Outstanding / next action:** Await user decision on which numbered findings to fix first (especially USB root auto-exec/wipe, WiFi captive portal self-disconnect & reverted XSS/invisible-button regressions, systemd `.venv` ownership/offline boot block, unsynchronized TLS `ws.send()`, ignored `DIGIPATH_DOOR_RELEASE_SECS`, and `raspberry_pi/` vs `VinzonsDIGIPATH-Pi/` reconciliation).
+
 ## [2026-12-01] - Fix SMS framework delays, outbox consistency, and frontend validation
 
 - **Type / state:** FIX / LOCAL on `main` based on `c0e7fb9` (uncommitted).
@@ -64,7 +104,8 @@ Copy this template into the dated entries section. Fill in only verified informa
   - Dashboard production build (`npm --prefix dashboard run build`): passed (`2.42 s`).
   - `git diff --check`: exited `0`.
   - Independent adversarial review checked all changed backend and frontend files; 1 backend pacing defect (`POST /messages/send` `429`/`4xx` bypass) was caught, fixed, and covered by regression test.
-  - Limits: Live running backend process was not restarted and no real SMS was sent to a handset during verification.
+  - **Live manual verification (user-confirmed):** User ran the live end-to-end walkthrough on the restarted local system and confirmed expected behavior (instant dispatch, single registration SMS, status updates, validation, Edit/Office flows).
+  - Limits: Changes remain uncommitted in the local checkout (`main`); not pushed or deployed to remote targets.
 - **Publication / deployment:** Local checkout only; no commit, push, or deployment performed.
 - **Rollback:** Revert the listed backend and dashboard files together and remove `dashboard/src/utils/smsValidation.js` and `dashboard/src/utils/smsValidation.test.js`.
 - **Outstanding / next action:** Restart the running backend service and reload/rebuild the deployed dashboard to activate these local fixes; on the Android httpSMS handset, disable Battery Optimization / Doze for the httpSMS app so FCM-pushed sends do not stall until the 600 s timeout.

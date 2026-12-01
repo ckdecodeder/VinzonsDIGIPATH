@@ -188,7 +188,6 @@ class DigipathMechanism:
         self.lift_travel_max_steps = _env_int("DIGIPATH_LIFT_TRAVEL_MAX_STEPS", 14000)
         self.lift_down_max_steps = _env_int("DIGIPATH_LIFT_DOWN_MAX_STEPS", self.lift_travel_max_steps)
         self.lift_up_max_steps = _env_int("DIGIPATH_LIFT_UP_MAX_STEPS", self.lift_travel_max_steps)
-        self.sort_max_steps = _env_int("DIGIPATH_SORT_MAX_STEPS", 10000)
         self.sort_chunk_steps = max(1, _env_int("DIGIPATH_SORT_CHUNK_STEPS", 6))
         self.step_delay_us = _env_int("DIGIPATH_MOTOR_STEP_DELAY_US", 1000)
 
@@ -248,8 +247,6 @@ class DigipathMechanism:
         self._stop = threading.Event()
         self._door_thread: threading.Thread | None = None
         self._door_move_thread: threading.Thread | None = None
-        self._door_was_closed = False
-        self._on_door_closed: Callable[[], None] | None = None
         # One motion at a time: door moves, sort, test and home queue up instead of overlapping.
         self._motion_lock = threading.RLock()
         self._lift_at: int | None = None
@@ -327,17 +324,20 @@ class DigipathMechanism:
 
     def close(self):
         self._stop.set()
-        if self._door_thread and self._door_thread.is_alive():
-            self._door_thread.join(timeout=2)
+        for thread in (self._door_thread, self._door_move_thread):
+            if thread and thread.is_alive():
+                thread.join(timeout=3)
         self._door_thread = None
-        with self._lock:
-            if self._lift:
-                self._lift.close()
-            if self._sort:
-                self._sort.close()
-            if self._halls:
-                self._halls.close()
-            self._lift = self._sort = self._halls = None
+        self._door_move_thread = None
+        with self._motion_lock:
+            with self._lock:
+                if self._lift:
+                    self._lift.close()
+                if self._sort:
+                    self._sort.close()
+                if self._halls:
+                    self._halls.close()
+                self._lift = self._sort = self._halls = None
 
     def _refresh_hall_flags(self):
         if not self._halls:
@@ -682,10 +682,16 @@ class DigipathMechanism:
                 )
             if leg_moved <= 0:
                 raise RuntimeError(f"Lift motor did not step toward {self._hall_label(target_sensor)}")
-            if max_steps > 0 and moved >= max_steps:
-                continue
             if lock_direction:
-                # Door parking must not flip: no door stays up, door detected stays down.
+                missed_target = leg_passed & self._sensors_beyond(target_sensor, direction_now)
+                if missed_target:
+                    labels = ", ".join(self._hall_label(sid) for sid in sorted(missed_target))
+                    raise RuntimeError(
+                        f"{self._hall_label(target_sensor)} not detected before {labels}; "
+                        "lift stopped"
+                    )
+                continue
+            if max_steps > 0 and moved >= max_steps:
                 continue
             direction_now = "up" if direction_now == "down" else "down"
             step_fn = self._lift_step_fn(direction_now)
@@ -877,12 +883,12 @@ class DigipathMechanism:
             if self._lift:
                 self._release_lift()
 
-    def go_to_capture(self):
-        """Move to capture height via step counts — Hall #3 scanner sensor removed."""
-        self.prepare_for_capture()
-
     def return_to_main(self):
         """Return lift to main/home hall #2 (UP/DOWN until hall #2 fires)."""
+        with self._motion_lock:
+            return self._return_to_main()
+
+    def _return_to_main(self):
         self._ensure_ready()
         if self._halls is None:
             with self._lock:
@@ -936,11 +942,6 @@ class DigipathMechanism:
             if self._lift:
                 self._release_lift()
 
-    def on_door_closed(self):
-        """Hall #1 closed edge — status only. Motors run on Confirm & Register / SORT."""
-        self._refresh_hall_flags()
-        print("[Mech] Hall #1 DOOR closed (safety) — waiting for Confirm & Register to SORT")
-
     def assert_door_ready_for_sort(self):
         """Block SORT while door is open when hall #1 is wired."""
         if not self.sort_require_door_closed or not self._halls:
@@ -955,90 +956,6 @@ class DigipathMechanism:
         raise RuntimeError(
             "Close the scanner door (hall #1 / GPIO 5) before Confirm & Register sort"
         )
-
-    def prepare_for_capture(self):
-        """
-        Capture button (no sensors), tag DigiPath move size:
-          DOWN 900 → wait → DOWN 900 → DOWN 900 → settle for camera.
-        Sort + UP run after upload (see run_post_upload_sort).
-        """
-        self._ensure_ready()
-        steps = self.move_steps
-        downs = self.capture_down_count
-        with self._lock:
-            self._status.last_error = ""
-            self._status.phase = "to_capture"
-
-        print(
-            f"[Mech] Capture pressed → lift DOWN ×{downs} @ {steps} steps each"
-        )
-        try:
-            for i in range(1, downs + 1):
-                self._enable_lift_only(f"capture down #{i}/{downs}")
-                moved = self._move_lift_open_loop("down", steps, f"capture-down-{i}")
-                print(f"[Mech] DOWN #{i}/{downs} done ({moved} steps)")
-                self._release_lift()
-                if i < downs and self.motor_settle_secs > 0:
-                    self._motor_pause(f"wait after down #{i}")
-
-            if self.scan_settle_secs > 0:
-                print(f"[Mech] Scan settle {self.scan_settle_secs:.0f}s before camera...")
-                time.sleep(self.scan_settle_secs)
-            with self._lock:
-                self._status.phase = "ready_for_scan"
-            print("[Mech] Ready for camera (after 3× down)")
-        except Exception as err:
-            with self._lock:
-                self._status.phase = "error"
-                self._status.last_error = str(err)
-            raise
-        finally:
-            if self._lift:
-                self._release_lift()
-
-    def run_post_upload_sort(self, sort_layer: int):
-        """After upload: SORT rotate then lift UP (open-loop), or hall-guided if sensors on."""
-        if not self.open_loop:
-            self.sort_and_return(sort_layer)
-            return
-
-        self._ensure_ready()
-        steps = self.move_steps
-        sort_steps = self.sort_deposit_steps or steps
-        with self._lock:
-            self._status.phase = "sorting"
-            self._status.last_sort_layer = _clamp_layer(sort_layer)
-            self._status.last_error = ""
-
-        return_steps = steps * self.capture_down_count
-        print(
-            f"[Mech] UPLOAD_DONE → SORT {sort_steps} then UP {return_steps} "
-            f"({self.capture_down_count}× capture distance, layer tag={_clamp_layer(sort_layer)})"
-        )
-        try:
-            if self.motor_settle_secs > 0:
-                self._motor_pause("before sort")
-            if self.sort_deposit_secs > 0 or sort_steps > 0:
-                self._run_sort_deposit("post-upload sort rotate", steps=sort_steps)
-
-            if self.motor_settle_secs > 0:
-                self._motor_pause("before lift up")
-            self._enable_lift_only("post-upload return up")
-            moved = self._move_lift_open_loop("up", return_steps, "post-upload-up")
-            print(f"[Mech] UP done ({moved} steps) — back toward top")
-            self.homed = True
-            with self._lock:
-                self._status.phase = "idle"
-        except Exception as err:
-            with self._lock:
-                self._status.phase = "error"
-                self._status.last_error = str(err)
-            raise
-        finally:
-            if self._sort:
-                self._sort.set_enabled(False)
-            if self._lift:
-                self._release_lift()
 
     def sort_and_return(self, sort_layer: int):
         with self._motion_lock:
@@ -1149,54 +1066,62 @@ class DigipathMechanism:
 
     def _move_idle(self, target_sensor: int, *, reason: str, pause_first: bool = True) -> int:
         """Park the lift at layer 2 (capture) or layer 1/main. Caller holds the motion lock."""
-        to_capture = target_sensor == LAYER_2
-        label = "layer 2 (capture)" if to_capture else "layer 1"
-        with self._lock:
-            self._status.phase = "to_capture" if to_capture else "to_main"
-            self._status.last_error = ""
-        print(f"[Mech] Lift → {label} ({reason})")
-        if pause_first:
-            self._motor_pause(f"before lift to {label}")
-        # Follow the door without waiting for the far hall: a release cuts a trip
-        # down short and sends the lift up, and a new detect cuts a trip up short.
-        if self.door_mode and to_capture:
-            interrupt = lambda: self._door_detected is False
-        elif self.door_mode:
-            interrupt = lambda: self._door_detected is True
-        else:
-            interrupt = None
-        try:
-            self._enable_lift_only(f"to {label}")
-            # Door off = up toward layer 1. Door on = down toward layer 2.
-            # Do not infer the opposite direction from whichever hall happens to be active.
-            moved = self._move_lift_to_hall(
-                target_sensor,
-                label=f"idle-{label}",
-                fallback_dir="down" if to_capture else "up",
-                direction="down" if to_capture else "up",
-                interrupt=interrupt,
-                lock_direction=self.door_mode,
-            )
+        total_moved = 0
+        while not self._stop.is_set():
+            to_capture = target_sensor == LAYER_2
+            label = "layer 2 (capture)" if to_capture else "layer 1"
             with self._lock:
-                self._status.phase = "ready_for_scan" if to_capture else "idle"
-            if not to_capture:
-                self.homed = True
-            print(f"[Mech] Lift at {label} after {moved} steps")
-            return moved
-        except LiftInterrupted as err:
-            if to_capture:
-                print(f"[Mech] Door released before layer 2 — {err}; going up to layer 1")
-                return self._move_idle(MAIN, reason="door released mid-move", pause_first=False)
-            print(f"[Mech] Door detected before layer 1 — {err}; going down to layer 2")
-            return self._move_idle(LAYER_2, reason="door detected mid-move", pause_first=False)
-        except Exception as err:
-            with self._lock:
-                self._status.phase = "error"
-                self._status.last_error = str(err)
-            raise
-        finally:
-            if self._lift:
-                self._release_lift()
+                self._status.phase = "to_capture" if to_capture else "to_main"
+                self._status.last_error = ""
+            print(f"[Mech] Lift → {label} ({reason})")
+            if pause_first:
+                self._motor_pause(f"before lift to {label}")
+            # Follow the door without waiting for the far hall: a release cuts a trip
+            # down short and sends the lift up, and a new detect cuts a trip up short.
+            if self.door_mode and to_capture:
+                interrupt = lambda: self._door_detected is False
+            elif self.door_mode:
+                interrupt = lambda: self._door_detected is True
+            else:
+                interrupt = None
+            try:
+                self._enable_lift_only(f"to {label}")
+                fallback_dir = "down" if to_capture else "up"
+                direction = self._direction_to_sensor(target_sensor, fallback=fallback_dir)
+                moved = self._move_lift_to_hall(
+                    target_sensor,
+                    label=f"idle-{label}",
+                    fallback_dir=fallback_dir,
+                    direction=direction,
+                    interrupt=interrupt,
+                    lock_direction=self.door_mode,
+                )
+                total_moved += moved
+                with self._lock:
+                    self._status.phase = "ready_for_scan" if to_capture else "idle"
+                if not to_capture:
+                    self.homed = True
+                print(f"[Mech] Lift at {label} after {moved} steps")
+                return total_moved
+            except LiftInterrupted as err:
+                pause_first = False
+                if to_capture:
+                    print(f"[Mech] Door released before layer 2 — {err}; going up to layer 1")
+                    target_sensor = MAIN
+                    reason = "door released mid-move"
+                else:
+                    print(f"[Mech] Door detected before layer 1 — {err}; going down to layer 2")
+                    target_sensor = LAYER_2
+                    reason = "door detected mid-move"
+            except Exception as err:
+                with self._lock:
+                    self._status.phase = "error"
+                    self._status.last_error = str(err)
+                raise
+            finally:
+                if self._lift:
+                    self._release_lift()
+        return total_moved
 
     def _reconcile_door_position(self, door_detected: bool):
         """Follow the door: detected → layer 2, released → layer 1. Never preempts a running motion."""
@@ -1276,7 +1201,7 @@ class DigipathMechanism:
                     else:
                         detect_since = None
                         clear_since = clear_since or now
-                        if self._door_detected is not False and now - clear_since >= self.door_debounce_secs:
+                        if self._door_detected is not False and now - clear_since >= self.door_release_secs:
                             changed = False
                     if changed is not None and changed != self._door_detected:
                         self._door_detected = changed
@@ -1296,7 +1221,6 @@ class DigipathMechanism:
 
 _mechanism: DigipathMechanism | None = None
 _mechanism_lock = threading.Lock()
-_sort_thread: threading.Thread | None = None
 
 
 def get_mechanism() -> DigipathMechanism:
@@ -1330,23 +1254,6 @@ def mechanism_startup_self_test() -> bool:
     return mech.startup_self_test(skip_lift=bool(mech.door_mode))
 
 
-def mechanism_prepare_for_capture():
-    mech = get_mechanism()
-    if not mech.enabled:
-        print(
-            "[Mech] *** SCAN MOTORS SKIPPED *** DIGIPATH_MECH_ENABLED=0. "
-            "test-motors.sh still works (direct GPIO). "
-            "Set DIGIPATH_MECH_ENABLED=1 in Desktop .env and restart scanner."
-        )
-        return
-    print(
-        f"[Mech] prepare_for_capture BEGIN "
-        f"(enabled=1 open_loop={int(mech.open_loop)} steps={mech.move_steps})"
-    )
-    mech.prepare_for_capture()
-    print("[Mech] prepare_for_capture END")
-
-
 def mechanism_start_door_monitor():
     mech = get_mechanism()
     if not mech.enabled:
@@ -1359,39 +1266,3 @@ def mechanism_start_door_monitor():
             print(f"[Mech] Cannot start door monitor — home failed: {err}")
             return
     mech.start_door_monitor()
-
-
-def mechanism_start_sort_async(sort_layer: int):
-    """Post-upload sort — skipped while sensors are off / SORT_AFTER_UPLOAD=0."""
-    global _sort_thread
-    mech = get_mechanism()
-    if not mech.enabled:
-        print(
-            f"[Mech] UPLOAD_DONE received but sort skipped (layer {sort_layer}) — "
-            "DIGIPATH_MECH_ENABLED=0"
-        )
-        return
-    if not mech.sort_after_upload:
-        print(
-            f"[Mech] UPLOAD_DONE — sort skipped (DIGIPATH_MECH_SORT_AFTER_UPLOAD=0, "
-            f"layer would be {sort_layer})"
-        )
-        return
-
-    print(
-        f"[Mech] SIGNAL upload_done → driver proceed_sort layer={sort_layer}"
-    )
-
-    def _worker():
-        try:
-            mech.run_post_upload_sort(sort_layer)
-            print(f"[Mech] Sort sequence finished (layer {sort_layer})")
-        except Exception as err:
-            print(f"[Mech] Sort sequence failed: {err}")
-
-    with _mechanism_lock:
-        if _sort_thread and _sort_thread.is_alive():
-            print("[Mech] Waiting for previous sort to finish...")
-            _sort_thread.join(timeout=120)
-        _sort_thread = threading.Thread(target=_worker, daemon=True, name="digipath-sort")
-        _sort_thread.start()

@@ -10,12 +10,12 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 source "$SCRIPT_DIR/pi-load-env.sh"
 
 for candidate in \
-  "/etc/digipath-scanner.env" \
   "$ROOT_DIR/.env" \
   "$ROOT_DIR/pi_ws_scanner.env" \
   "/home/digipath/Desktop/VinzonsDIGIPATH-Pi/.env" \
   "/home/digipathberry/Desktop/VinzonsDIGIPATH-Pi/.env" \
-  "$HOME/Desktop/VinzonsDIGIPATH-Pi/.env"; do
+  "$HOME/Desktop/VinzonsDIGIPATH-Pi/.env" \
+  "/etc/digipath-scanner.env"; do
   if [[ -f "$candidate" ]]; then
     pi_load_env "$candidate"
     break
@@ -205,6 +205,11 @@ main() {
   echo $$ >"$LOCK_FILE"
   trap 'rm -f "$LOCK_FILE"' EXIT
 
+  # Cache nearby WiFi list before AP mode claims wlan0, so phones don't get disconnected on page load.
+  SCAN_CACHE="${DIGIPATH_WIFI_SCAN_CACHE:-/run/digipath-wifi-scan.txt}"
+  nmcli -t -f SSID,SIGNAL,SECURITY device wifi list --rescan yes >"$SCAN_CACHE" 2>/dev/null || true
+  export DIGIPATH_WIFI_SCAN_CACHE="$SCAN_CACHE"
+
   if ! start_hotspot; then
     log "ERROR: hotspot unavailable — cannot show phone setup page."
     log "Check: rfkill list; iw dev; nmcli device status; journalctl -u NetworkManager -n 50"
@@ -212,7 +217,6 @@ main() {
   fi
 
   log "Phone: join $HOTSPOT_SSID (password: ${HOTSPOT_PASSWORD:-none}) → http://10.42.0.1"
-  log "Tip: hotspot stays available for WiFi reconfiguration even when the Pi already has internet."
   if run_portal; then
     log "WiFi connected — shutting down hotspot."
     stop_hotspot
@@ -220,8 +224,9 @@ main() {
     exit 0
   fi
 
-  log "Provisioning portal stopped."
-  exit 0
+  log "ERROR: Provisioning portal exited unexpectedly — stopping hotspot so systemd can retry."
+  stop_hotspot
+  exit 1
 }
 
 main "$@"

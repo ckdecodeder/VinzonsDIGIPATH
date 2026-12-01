@@ -72,7 +72,6 @@ pi_wait_for_apt() {
     waited=$((waited + 5))
     if (( waited >= max_wait )); then
       echo "[$label] ERROR: apt still locked after ${max_wait}s"
-      echo "[$label] Run: bash scripts/pi-unlock-apt.sh"
       pi_apt_show_holders "$label"
       return 1
     fi
@@ -124,63 +123,4 @@ pi_apt_install_missing() {
     pi_wait_for_apt "$label" 120 || return 1
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing[@]}"
   fi
-}
-
-# Install the first package name that exists in apt (e.g. libvpx9 on Trixie, libvpx7 on Bookworm).
-pi_apt_install_first_available() {
-  local label="$1"
-  shift
-  local skip_update=0
-  if [[ "${1:-}" == "--skip-update" ]]; then
-    skip_update=1
-    shift
-  fi
-
-  for pkg in "$@"; do
-    if pi_apt_pkg_installed "$pkg"; then
-      echo "[$label] $pkg already installed"
-      return 0
-    fi
-    if apt-cache show "$pkg" &>/dev/null; then
-      echo "[$label] Using apt package: $pkg"
-      if (( skip_update )); then
-        pi_apt_install_missing "$label" --skip-update "$pkg"
-      else
-        pi_apt_install_missing "$label" "$pkg"
-      fi
-      return $?
-    fi
-  done
-
-  echo "[$label] WARN: none of these apt packages found: $*"
-  return 1
-}
-
-pi_apt_install_python_dev() {
-  local label="$1"
-  local py="${2:-python3}"
-  local ver=""
-
-  if command -v "$py" &>/dev/null; then
-    ver="$("$py" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || true)"
-  fi
-
-  echo "[$label] Installing Python dev headers for ${py} (${ver:-unknown})..."
-  pi_apt_install_missing "$label" --skip-update python3-dev build-essential || true
-
-  if [[ -n "$ver" ]]; then
-    pi_apt_install_first_available "$label" --skip-update \
-      "python${ver}-dev" "libpython${ver}-dev" "python${ver}-venv" || true
-  fi
-}
-
-pi_python_has_headers() {
-  local py="$1"
-  "$py" - <<'PY'
-import os
-import sysconfig
-inc = sysconfig.get_path("include")
-path = os.path.join(inc, "Python.h")
-raise SystemExit(0 if os.path.isfile(path) else 1)
-PY
 }

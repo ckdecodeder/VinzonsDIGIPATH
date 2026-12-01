@@ -34,6 +34,9 @@ if [[ "$(id -u)" -eq 0 && ! -f "$EMEET_HID_RULE" ]]; then
   log "Installed $EMEET_HID_RULE (camera HID access for $RUN_USER)."
 fi
 
+if systemctl list-unit-files digipath-ws-scanner.service >/dev/null 2>&1; then
+  systemctl stop digipath-ws-scanner.service >>"$LOG" 2>&1 || true
+fi
 pkill -f "$DEST/pi_ws_scanner.py" 2>/dev/null || true
 pkill -f "pi_ws_scanner.py" 2>/dev/null || true
 sleep 1
@@ -68,6 +71,10 @@ start_systemd() {
 }
 
 install_and_start_systemd() {
+  # Never run an installer script from Desktop as root unless explicitly authorized.
+  if [[ "${DIGIPATH_ALLOW_SERVICE_INSTALL:-0}" != "1" ]]; then
+    return 1
+  fi
   if [[ ! -f "$DEST/scripts/pi-install-ws-service.sh" ]]; then
     return 1
   fi
