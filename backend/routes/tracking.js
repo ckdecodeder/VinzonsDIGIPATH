@@ -1,7 +1,8 @@
 const express = require('express');
+const { Sequelize } = require('sequelize');
 const router = express.Router();
 const { Document, Office, Transmission } = require('../models');
-const { asyncHandler, normalizeText, escapeRegExp, normalizeWorkflowStatus } = require('../utils/helpers');
+const { asyncHandler, normalizeText, normalizeWorkflowStatus } = require('../utils/helpers');
 const { trackingLimiter } = require('../utils/rateLimit');
 
 const publicLabels = new Map(Object.entries({
@@ -73,8 +74,10 @@ function publicRecord(doc, offices, transmissions) {
 router.get('/public/track/:trackingNumber', trackingLimiter, asyncHandler(async (req, res) => {
   const trackingNumber = normalizeText(req.params.trackingNumber);
   const doc = await Document.findOne({
-    trackingNumber: new RegExp(`^${escapeRegExp(trackingNumber)}$`, 'i'),
-  }).lean();
+    $and: [Sequelize.where(Sequelize.fn('lower', Sequelize.col('trackingNumber')), trackingNumber.toLowerCase())],
+  })
+    .select('id trackingNumber status intakeStatus dateReceived currentOfficeId originOfficeId destinationOfficeId timeline archivedAt completedAt lastRoutedAt')
+    .lean();
 
   if (!doc) {
     return res.status(404).json({ message: 'Tracking number not found' });

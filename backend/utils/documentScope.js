@@ -90,10 +90,21 @@ const getScopedTransmissionQuery = (req, { forUpdate = false } = {}) => {
 // Copy access uses markers on the latest delivery, rather than all historical recipients.
 const getScopedDocumentQueryWithTransmissions = async (req) => getScopedDocumentQuery(req);
 
+// Builds a bounded SQL subquery for visible document IDs without pulling IDs into Node.js memory.
+const getVisibleDocumentIdsSql = (req, documentModel, documentWrapper) => {
+  const scope = getScopedDocumentReadQuery(req, documentModel);
+  return documentModel.sequelize.getQueryInterface().queryGenerator.selectQuery(
+    documentModel.getTableName(),
+    { attributes: ['id'], where: documentWrapper._buildWhere(scope) },
+    documentModel,
+  ).replace(/;$/, '');
+};
+
 module.exports = {
   isGlobalDocumentViewer,
   getScopedDocumentQuery,
   getScopedDocumentReadQuery,
   getScopedTransmissionQuery,
   getScopedDocumentQueryWithTransmissions,
+  getVisibleDocumentIdsSql,
 };

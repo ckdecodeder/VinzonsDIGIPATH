@@ -5,9 +5,8 @@ const { withModelTransaction } = require('../utils/transactionContext');
 const { protect, allowRoles } = require('../middleware/auth');
 const { stripPassword } = require('../utils/sanitize');
 const { asyncHandler, requireFields, createLogEntry, generateId, normalizeText } = require('../utils/helpers');
-const { broadcastDataInvalidate } = require('../utils/realtime');
+const { broadcastDataInvalidate, revokeUser: revokeUserSession } = require('../utils/realtime');
 const { validateRoleAssignment } = require('../utils/userRoles');
-const revokeUserSession = (id) => require('../ws/realtimeHub').getRealtimeHub()?.revokeUser(id);
 
 const adminOnly = allowRoles('Admin');
 const approvalRoles = allowRoles('Admin', 'Mayor');

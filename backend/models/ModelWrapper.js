@@ -34,7 +34,7 @@ const buildJsonbArrayMatchLiteral = (jsonField, jsonKey, value) => {
     : `'${String(value).replace(/'/g, "''")}'`;
 
   return Sequelize.literal(
-    `EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE("${jsonField}", '[]'::jsonb)) AS json_elem WHERE json_elem->>'${safeKey}' = ${escapedValue})`,
+    `EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof("${jsonField}") = 'array' THEN "${jsonField}" ELSE '[]'::jsonb END) AS json_elem WHERE json_elem->>'${safeKey}' = ${escapedValue})`,
   );
 };
 
@@ -89,8 +89,12 @@ function translateFilter(filter) {
         const conditions = {};
         for (const [op, operand] of Object.entries(value)) {
           if (op === '$in' && Array.isArray(operand) && operand.some(v => v === null || v === '')) {
-            // $in: [null, ''] → IS NULL OR = ''
-            conditions[Op.or] = [{ [Op.is]: null }, { [Op.eq]: '' }];
+            const orParts = [];
+            if (operand.includes(null)) orParts.push({ [Op.is]: null });
+            if (operand.includes('')) orParts.push({ [Op.eq]: '' });
+            const nonBlank = operand.filter(v => v !== null && v !== '');
+            if (nonBlank.length) orParts.push({ [Op.in]: nonBlank });
+            conditions[Op.or] = orParts;
           } else if (OP_MAP[op]) {
             conditions[OP_MAP[op]] = operand;
           } else if (op === '$exists') {

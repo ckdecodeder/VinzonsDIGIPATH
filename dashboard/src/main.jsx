@@ -3,7 +3,7 @@ import ReactDOM from "react-dom/client";
 import App from "./App.jsx";
 import "./index.css";
 import { ThemeProvider } from "./context/ThemeContext";
-import { bootstrapApiBase, normalizeApiBase, getStoredApiUrl, preloadIceServers } from "./api/apiBase";
+import { bootstrapApiBase, normalizeApiBase, getStoredApiUrl } from "./api/apiBase";
 
 // Prefer local Vite /api proxy on this PC. Keep tunnel env for phones / remote only.
 if (typeof window !== "undefined") {
@@ -33,4 +33,4 @@ ReactDOM.createRoot(document.getElementById("root")).render(
     <ThemeProvider><App /></ThemeProvider>
   </React.StrictMode>,
 );
-bootstrapApiBase().then(() => preloadIceServers()).catch(() => {});
+bootstrapApiBase().catch(() => {});

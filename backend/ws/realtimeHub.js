@@ -15,12 +15,6 @@ const getStreamMaxBufferedBytes = () => {
   return 680_000;
 };
 
-const getStreamMaxClientBufferFrames = () => {
-  const configured = Number(process.env.REALTIME_STREAM_MAX_CLIENT_BUFFER_FRAMES);
-  if (Number.isFinite(configured) && configured > 0) return Math.floor(configured);
-  return 1;
-};
-
 const getStreamMaxPayloadBytes = () => {
   const configured = Number(process.env.REALTIME_STREAM_MAX_PAYLOAD_BYTES);
   if (Number.isFinite(configured) && configured > 0) return configured;

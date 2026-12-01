@@ -1,6 +1,7 @@
 const express = require('express');
+const { literal } = require('sequelize');
 const router = express.Router();
-const { Archive, Document, Notification } = require('../models');
+const { Archive, Document, Notification, _sequelizeModels: { DocumentModel } } = require('../models');
 const { protect, allowRoles } = require('../middleware/auth');
 const {
   asyncHandler,
@@ -10,7 +11,7 @@ const {
   createTimelineEvent,
 } = require('../utils/helpers');
 const { broadcastDataInvalidate } = require('../utils/realtime');
-const { getScopedDocumentQueryWithTransmissions, isGlobalDocumentViewer } = require('../utils/documentScope');
+const { getVisibleDocumentIdsSql, isGlobalDocumentViewer } = require('../utils/documentScope');
 
 const allRoles = allowRoles('Admin', 'Mayor', 'Receptionist', 'Office');
 const approvalRoles = allowRoles('Admin', 'Mayor');
@@ -24,9 +25,8 @@ router.get('/', allRoles, asyncHandler(async (req, res) => {
     return res.json(archives);
   }
 
-  const visibleDocs = await Document.find(await getScopedDocumentQueryWithTransmissions(req)).select('id').lean();
-  const documentIds = visibleDocs.map((doc) => doc.id);
-  const archives = await Archive.find({ documentId: { $in: documentIds } }).sort({ createdAt: -1, date: -1, _id: -1 }).lean();
+  const visibleIdsSql = getVisibleDocumentIdsSql(req, DocumentModel, Document);
+  const archives = await Archive.find({ documentId: { $in: literal(`(${visibleIdsSql})`) } }).sort({ createdAt: -1, date: -1, _id: -1 }).lean();
   res.json(archives);
 }));
 

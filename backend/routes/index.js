@@ -56,10 +56,6 @@ router.use((err, req, res, next) => {
   if (err.name === 'SequelizeUniqueConstraintError') {
     return res.status(409).json({ message: 'This record or unique value already exists. Refresh before trying again.' });
   }
-  if (err.code === 11000) {
-    const fields = Object.keys(err.keyPattern || {}).join(', ');
-    return res.status(409).json({ message: `Duplicate value for unique field(s): ${fields}` });
-  }
 
   if (err.name === 'ValidationError' || err.name === 'SequelizeValidationError') {
     return res.status(400).json({ message: err.message });

@@ -218,12 +218,17 @@ const ArchiveList = ({
   }, [search, filterDate]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
   const paginatedArchives = filtered.slice(
-    (page - 1) * pageSize,
-    page * pageSize,
+    (safePage - 1) * pageSize,
+    safePage * pageSize,
   );
-  const showFrom = filtered.length ? (page - 1) * pageSize + 1 : 0;
-  const showTo = Math.min(filtered.length, page * pageSize);
+  const showFrom = filtered.length ? (safePage - 1) * pageSize + 1 : 0;
+  const showTo = Math.min(filtered.length, safePage * pageSize);
+
+  useEffect(() => {
+    setPage((current) => Math.min(current, totalPages));
+  }, [totalPages]);
 
   const handlePageSizeChange = (value) => {
     setPageSize(value);

@@ -1,8 +1,8 @@
 const express = require('express');
-const { Op } = require('sequelize');
+const { Op, literal } = require('sequelize');
 const { protect, allowRoles } = require('../middleware/auth');
 const { asyncHandler, createLogEntry } = require('../utils/helpers');
-const { getScopedDocumentReadQuery, isGlobalDocumentViewer } = require('../utils/documentScope');
+const { getScopedDocumentReadQuery, getVisibleDocumentIdsSql, isGlobalDocumentViewer } = require('../utils/documentScope');
 const { parsePagination } = require('../utils/listing');
 const { serializeSms } = require('../services/smsOutbox');
 const { getSmsConfig } = require('../services/httpSms');
@@ -29,10 +29,7 @@ const createSmsRouter = ({ models = require('../models'), authenticate = protect
       if (!await canAccess(req, req.params.id)) return res.status(404).json({ message: 'Document not found.' });
       where.documentId = req.params.id;
     } else if (!isGlobalDocumentViewer(req)) {
-      const visible = await DocumentModel.findAll({
-        where: Document._buildWhere(getScopedDocumentReadQuery(req, DocumentModel)), attributes: ['id'], raw: true,
-      });
-      where.documentId = { [Op.in]: visible.map(doc => doc.id) };
+      where.documentId = { [Op.in]: literal(`(${getVisibleDocumentIdsSql(req, DocumentModel, Document)})`) };
     }
     const { rows, count } = await SmsNotificationModel.findAndCountAll({ where,
       order: [['sequence', 'DESC']], limit, offset });

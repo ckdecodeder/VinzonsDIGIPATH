@@ -37,6 +37,37 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-12-02] — Batch 3: Fix performance, reports, auth/double-fetch, backend cycle, and dead code cleanup
+
+- **Type / state:** FIX / LOCAL on `main` based on `5da7dea` (uncommitted local checkout).
+- **Author / time:** Antigravity; 2026-12-02 02:24 Asia/Manila
+- **Request / reason:** User authorized implementing Batch 3 (Performance, Reports & Cleanup: #11, #13, #14, #17, #18, #19, #20; excluding Pi files) in Ponytail mode with modern-web-guidance.
+- **Branch / revision:** `main` based on `5da7dea`.
+- **Changes / files:**
+  - `backend/config/db.js`: raised Sequelize connection pool `max` to `Number(process.env.DB_POOL_MAX) || 20` (with `min: 0`, `acquire: 30000`, `idle: 10000`).
+  - `backend/models/index.js`, `backend/routes/registerRealtime.js`, `backend/utils/realtime.js`, `backend/routes/users.js`: removed unused `bcrypt` import; broke the 5-module circular dependency (`middleware -> models -> utils -> ws -> middleware`) by exporting `setSmsNotify` and wiring it in `registerRealtime.js`; exported `revokeUser` from `utils/realtime.js`; added 14 additive `CREATE INDEX IF NOT EXISTS` statements in `syncModels()` for `documents`, `transmissions`, `archives`, `device_events`, `commands`, `logs`, and `notifications`.
+  - `backend/routes/auth.js`: moved `User.findOne` and `bcrypt.compare` outside `withModelTransaction`, scoped expired-session cleanup to the signing-in user, switched session revocation to `utils/realtime.js`, and added `timeZone: 'Asia/Manila'` to logout timestamps.
+  - `backend/models/ModelWrapper.js`: guarded `buildJsonbArrayMatchLiteral` with `CASE WHEN jsonb_typeof(...) = 'array' ... ELSE '[]'::jsonb END` and fixed `$in` partitioning so non-null values are preserved alongside `null`/`''`.
+  - `backend/utils/documentScope.js`, `backend/utils/logScope.js`, `backend/routes/sms.js`, `backend/routes/archives.js`, `backend/routes/reports.js`: replaced large JS ID-array `IN (...)` lookups with SQL subqueries via `getVisibleDocumentIdsSql`.
+  - `backend/routes/logs.js`, `backend/routes/tracking.js`, `backend/routes/index.js`, `backend/server.js`: filtered blank `searchActions` items and defaulted `timestamp` on `POST /logs`; replaced regex tracking lookup with `lower("trackingNumber")` and `.select(...)` omitting attachments/OCR text; removed dead Mongo `11000` error branch; added top-level JSON error middleware on `app` so `/uploads` errors never emit HTML stack traces.
+  - `dashboard/src/ws/realtimeClient.js`, `dashboard/src/App.jsx`, `dashboard/src/api/documentService.js`, `dashboard/src/pages/ActivityLogs.jsx`: removed legacy `localStorage` `dp_authToken` fallback and cleared legacy `dp_authToken`; required `sessionStorage` token before restoring cached `dp_currentUser`; distinguished initial WS `connection:open` from `connection:reconnect` so login/reload no longer double-fetches every collection; triggered `notifyAuthExpired()` on tokenless 401s (excluding `/auth/login` and `/public/`); omitted `searchActions` when search is blank.
+  - `dashboard/src/api/collectionLoader.mjs`, `dashboard/src/App.jsx`: stopped fetching `archives` on Dashboard home for `Office` and `Receptionist`; gated `device:updated` state writes to device-facing pages; memoized `visibleTransmissions`, `visibleDocuments`, `visibleArchives`, and `visibleLogs` with `useMemo` and a `Set` of visible document IDs (`O(A + L)`).
+  - `dashboard/src/pages/ReportsPage.jsx`, `dashboard/src/utils/reportFilters.js`, `dashboard/src/utils/attachmentDownload.js`: aligned Summary transmission cards to `dateFilteredTransmissions`; fixed `filterActivityLogs` to search `log.action` instead of filter param `action`; delayed `URL.revokeObjectURL` in `downloadRaster`, bundled multi-page PDF raster downloads into a ZIP via `fflate`, and removed unreachable `printCanvasAsPdf`.
+  - `dashboard/src/hooks/usePhilippinesClock.js`, `dashboard/src/hooks/useLiveDevice.js`, `dashboard/src/pages/DocumentList.jsx`, `dashboard/src/pages/ArchiveList.jsx`, `dashboard/src/main.jsx`: removed third-party `timeapi.io` fetch in favor of local `Intl` `Asia/Manila` clock; fixed `useLiveDevice` `cameOnline` reset bug; clamped pagination page when items are deleted; stopped calling `preloadIceServers()` on boot.
+  - Dead code cleanup: deleted `backend/scripts/update-device-ip.js`, `backend/prisma/schema.prisma`, `backend/scripts/import-legacy-pg.js`, `backend/scripts/seed-document-types.js`, `backend/scripts/create-report-template.js`, `backend/scripts/migrate.js`, `dashboard/index_standalone.html`, `dashboard/src/hooks/useScannerWebRtc.js`, and `dashboard/src/components/ScannedPreviewMedia.jsx`; removed unused `html2canvas` from `dashboard/package.json`, `requireDatabase` from `backend/utils/helpers.js`, and `getStreamMaxClientBufferFrames` from `backend/ws/realtimeHub.js`.
+  - Regression tests: added assertions in `backend/test/securityRepairs.test.js`, `dashboard/src/utils/reportFilters.test.js`, and `dashboard/src/api/loading.test.mjs`.
+- **Data / configuration impact:** Additive `CREATE INDEX IF NOT EXISTS` statements run on backend startup (`syncModels()`); no destructive schema or data changes. `html2canvas` removed from `dashboard/package.json` (lockfile/node_modules unchanged until next `npm install`).
+- **Backup / recovery evidence:** Local checkout only; no live DB or Pi changes.
+- **Validation:**
+  - Backend unit tests (12 non-DB test files): **71/71 passed** (`node --test`).
+  - Dashboard unit tests (`npm --prefix dashboard test`): **150/150 passed**.
+  - Dashboard production build (`npm --prefix dashboard run build`): **passed** (`vite build` succeeded in 2.66s).
+  - `git diff --check`: **passed** (exit code 0).
+  - Not run: PostgreSQL `*.integration.test.js` (requires `WORKFLOW_TEST_DATABASE_URL`) and live browser E2E smoke test.
+- **Publication / deployment:** Local checkout only; no commit, push, or deployment performed.
+- **Rollback:** `git checkout -- <files>` and restore deleted scripts/files from `5da7dea` on `main`.
+- **Outstanding / next action:** All 3 approved audit batches (Batch 1, Batch 2, Batch 3) are complete and verified locally. Await user approval before committing, pushing, running live DB integration tests, or deploying.
+
 ## [2026-12-02] — Batch 2: Fix critical security, RBAC, WebSocket crash, and DB boot issues
 
 - **Type / state:** FIX / LOCAL on `main` based on `5da7dea` (uncommitted local checkout).

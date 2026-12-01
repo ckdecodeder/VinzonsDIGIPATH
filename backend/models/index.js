@@ -7,7 +7,6 @@
 const { DataTypes } = require('sequelize');
 const { sequelize } = require('../config/db');
 const { ModelWrapper } = require('./ModelWrapper');
-const bcrypt = require('bcryptjs');
 
 // ─── Schema definitions ────────────────────────────────────────────────────────
 
@@ -253,11 +252,13 @@ if (OfficeModel) require('../utils/officeAssignments').installOfficeAssignmentLo
   OfficeModel, UserModel, DeviceModel, DocumentModel, TransmissionModel,
 });
 let smsService;
+let smsNotify = () => {};
+const setSmsNotify = (fn) => { smsNotify = typeof fn === 'function' ? fn : () => {}; };
 if (DocumentModel) require('../utils/sms').installSmsDocumentHooks({ DocumentModel, SmsNotificationModel,
   ready: () => require('../services/httpSms').getSmsConfig().ready,
   onQueued: () => smsService?.wake?.() });
 smsService = require('../services/smsOutbox').createSmsOutboxService({ DocumentModel, SmsNotificationModel,
-  notify: keys => require('../utils/realtime').broadcastDataInvalidate(keys) });
+  notify: keys => smsNotify(keys) });
 
 // ─── Sync all tables to database ──────────────────────────────────────────────
 const migrateDocumentTypeCategory = async () => {
@@ -349,6 +350,25 @@ const syncModels = async () => {
   await migrateDocumentTypeRoutingFields();
   await migrateDocumentRoutingFields();
   await sequelize.query('ALTER TABLE IF EXISTS archives ADD COLUMN IF NOT EXISTS "finalAttachmentId" TEXT;');
+  const indexStatements = [
+    'CREATE INDEX IF NOT EXISTS idx_documents_office_status ON documents ("currentOfficeId", status)',
+    'CREATE INDEX IF NOT EXISTS idx_documents_destination ON documents ("destinationOfficeId")',
+    'CREATE INDEX IF NOT EXISTS idx_documents_date_received ON documents ("dateReceived")',
+    'CREATE INDEX IF NOT EXISTS idx_documents_tracking_lower ON documents (lower("trackingNumber"))',
+    'CREATE INDEX IF NOT EXISTS idx_transmissions_document ON transmissions ("documentId")',
+    'CREATE INDEX IF NOT EXISTS idx_transmissions_to_pending ON transmissions ("toOfficeId", "receivedBy")',
+    'CREATE INDEX IF NOT EXISTS idx_transmissions_from ON transmissions ("fromOfficeId")',
+    'CREATE INDEX IF NOT EXISTS idx_archives_document ON archives ("documentId")',
+    'CREATE INDEX IF NOT EXISTS idx_device_events_lookup ON device_events ("deviceId", "recordedBy", "eventType", "timestamp")',
+    'CREATE INDEX IF NOT EXISTS idx_commands_device_status ON commands ("deviceId", status, "createdAt")',
+    'CREATE INDEX IF NOT EXISTS idx_logs_timestamp ON logs ("timestamp")',
+    'CREATE INDEX IF NOT EXISTS idx_logs_reference ON logs ("referenceId")',
+    'CREATE INDEX IF NOT EXISTS idx_logs_user ON logs ("userId")',
+    'CREATE INDEX IF NOT EXISTS idx_notifications_office_created ON notifications ("officeId", "createdAt")',
+  ];
+  for (const sql of indexStatements) {
+    await sequelize.query(sql);
+  }
   console.log('All PostgreSQL tables verified.');
 };
 
@@ -396,6 +416,7 @@ module.exports = {
   },
   syncModels,
   smsService,
+  setSmsNotify,
   // Wrapped models (used by all route handlers)
   Office,
   User,

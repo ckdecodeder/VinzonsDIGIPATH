@@ -34,6 +34,10 @@ const setPresenceHandler = (handler) => {
   registerPresenceHandler(handler);
 };
 
+const revokeUser = (userId, sessionId) => {
+  getHub()?.revokeUser(userId, sessionId);
+};
+
 module.exports = {
   broadcastDeviceUpdated,
   broadcastCommandUpdated,
@@ -43,4 +47,5 @@ module.exports = {
   getLatestStreamFrame,
   relayStreamFrame,
   setPresenceHandler,
+  revokeUser,
 };

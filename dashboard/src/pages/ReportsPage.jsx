@@ -741,14 +741,14 @@ const ReportsPage = ({
                 <div className="reports-metric-box reports-metric-box--pending">
                   <Clock size={24} className="reports-metric-icon reports-metric-icon--amber" />
                   <p className="reports-metric-value">
-                    {filteredTransmissions.filter(t => !t.receivedBy).length}
+                    {dateFilteredTransmissions.filter(t => !t.receivedBy).length}
                   </p>
                   <p className="reports-metric-label">Pending Receipt</p>
                 </div>
                 <div className="reports-metric-box reports-metric-box--completed">
                   <CheckCircle2 size={24} className="reports-metric-icon reports-metric-icon--green" />
                   <p className="reports-metric-value">
-                    {filteredTransmissions.filter(t => t.receivedBy).length}
+                    {dateFilteredTransmissions.filter(t => t.receivedBy).length}
                   </p>
                   <p className="reports-metric-label">Completed</p>
                 </div>

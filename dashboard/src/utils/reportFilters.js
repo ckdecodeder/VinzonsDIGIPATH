@@ -49,7 +49,7 @@ export const filterActivityLogs = (logs = [], filters = {}) => {
     return includesText(log.details, term)
       || includesText(log.referenceId, term)
       || includesText(getUserName(log.userId, users), term)
-      || includesText(action, term)
+      || includesText(log.action, term)
       || includesText(actionLabels[log.action], term)
       || includesText(getActionLabel(log.action), term);
   });

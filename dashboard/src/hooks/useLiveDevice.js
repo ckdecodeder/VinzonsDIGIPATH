@@ -14,7 +14,6 @@ export function useLiveDevice(sourceDevice) {
 
   useEffect(() => {
     setDevice(sourceDevice);
-    wasOnlineRef.current = isDeviceOnline(sourceDevice);
   }, [sourceDevice]);
 
   useEffect(() => {

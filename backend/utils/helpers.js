@@ -1,5 +1,4 @@
 const { manilaDate } = require('./municipalDate');
-const { getDatabaseStatus } = require('../config/db');
 
 // ─── ID & Tracking ─────────────────────────────────────────────────────────────
 const generateId = (prefix) => `${prefix}-${require('node:crypto').randomUUID()}`;
@@ -14,13 +13,6 @@ const generateTrackingNumber = () => {
 // ─── Express helpers ───────────────────────────────────────────────────────────
 const asyncHandler = (fn) => (req, res, next) => {
   Promise.resolve(fn(req, res, next)).catch(next);
-};
-
-const requireDatabase = (req, res, next) => {
-  if (getDatabaseStatus() !== 'connected') {
-    return res.status(503).json({ message: 'Database is not connected' });
-  }
-  next();
 };
 
 const requireFields = (body, fields) => {
@@ -153,7 +145,6 @@ module.exports = {
   generateId,
   generateTrackingNumber,
   asyncHandler,
-  requireDatabase,
   requireFields,
   createHttpError,
   normalizeText,

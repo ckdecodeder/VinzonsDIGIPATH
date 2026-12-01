@@ -67,6 +67,7 @@ test('activity search also matches the user name and action label', () => {
 
   assert.deepEqual(filterActivityLogs(logs, { search: 'ava santos', users }).map((log) => log.id), ['log-user']);
   assert.deepEqual(filterActivityLogs(logs, { search: 'document received' }).map((log) => log.id), ['log-action']);
+  assert.deepEqual(filterActivityLogs(logs, { search: 'document_received' }).map((log) => log.id), ['log-action']);
   assert.deepEqual(filterActivityLogs(logs, {
     search: 'marked for signing',
     actionLabels: { ready_for_signing: 'Marked For Signing' },

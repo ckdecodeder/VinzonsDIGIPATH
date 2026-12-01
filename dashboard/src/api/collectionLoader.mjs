@@ -50,7 +50,7 @@ export function sectionsForPage(page, role) {
   const shared = role === 'Office' ? ['notifications', 'offices'] : ['notifications'];
   const documents = ['documents', 'transmissions', 'offices', 'documentTypes', 'users'];
   const pages = {
-    dashboard: [...documents, 'archives', ...(role === 'Receptionist' ? ['device'] : [])],
+    dashboard: [...documents, ...(['Admin', 'Mayor'].includes(role) ? ['archives'] : []), ...(role === 'Receptionist' ? ['device'] : [])],
     documents: [...documents],
     'add-document': [...documents],
     archives: [...documents, 'archives'],

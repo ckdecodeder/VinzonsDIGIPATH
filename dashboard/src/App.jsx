@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Layout from './components/Layout';
 import ErrorBoundary from './components/ErrorBoundary';
 import AppModal from './components/AppModal';
@@ -89,27 +89,20 @@ const getSavedPage = (user) => {
   }
 };
 
+const readSavedSessionUser = () => {
+  try {
+    // Require both the session token and cached user so a tokenless reload never mounts an unauthenticated shell.
+    if (!sessionStorage.getItem('dp_authToken')) return null;
+    const saved = sessionStorage.getItem('dp_currentUser');
+    return saved ? JSON.parse(saved) : null;
+  } catch {
+    return null;
+  }
+};
+
 function App() {
-  const [currentUser, setCurrentUser] = useState(() => {
-    try {
-      // Read from sessionStorage so a closed/reopened browser always lands on
-      // the login page, while a simple refresh keeps the active session.
-      const saved = sessionStorage.getItem('dp_currentUser');
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
-  });
-  const [currentPage, setCurrentPage] = useState(() => getSavedPage(
-    (() => {
-      try {
-        const saved = sessionStorage.getItem('dp_currentUser');
-        return saved ? JSON.parse(saved) : null;
-      } catch {
-        return null;
-      }
-    })(),
-  ));
+  const [currentUser, setCurrentUser] = useState(readSavedSessionUser);
+  const [currentPage, setCurrentPage] = useState(() => getSavedPage(readSavedSessionUser()));
 
   const getCurrentRole = () => getRoleKey(currentUser);
 
@@ -323,7 +316,9 @@ function App() {
 
     const offDevice = realtimeClient.on('device:updated', (message) => {
       appDataService.invalidate(['device']);
-      if (message.device) setDevice((prev) => ({ ...(prev || {}), ...message.device }));
+      if (message.device && ['scan-documents', 'device-panel', 'dashboard'].includes(currentPage)) {
+        setDevice((prev) => ({ ...(prev || {}), ...message.device }));
+      }
     });
     const aliases = { 'device-events': 'deviceEvents', 'document-types': 'documentTypes', 'sender-notifications': 'senderNotifications' };
 
@@ -332,7 +327,7 @@ function App() {
       refreshAfterMutation(collections.length ? collections.map((key) => aliases[key] || key) : pageSections);
     });
     const refreshVisible = () => refreshAfterMutation([...pageSections, 'senderNotifications']);
-    const offReconnect = realtimeClient.on('connection:open', refreshVisible);
+    const offReconnect = realtimeClient.on('connection:reconnect', refreshVisible);
     window.addEventListener('dp_connection_recovered', refreshVisible);
 
     return () => {
@@ -366,6 +361,7 @@ function App() {
     }
     // Remove any legacy localStorage session so it can never auto-restore.
     localStorage.removeItem('dp_currentUser');
+    localStorage.removeItem('dp_authToken');
   }, [currentUser]);
 
   useEffect(() => {
@@ -853,17 +849,42 @@ function App() {
     refreshAfterMutation(['documentTypes', 'logs']);
   };
 
-  const canSeeTransmission = (transmission) => isTransmissionVisibleToUser(transmission, currentUser, { role: currentRole });
-  const visibleTransmissions = sortNewest(transmissions.filter(canSeeTransmission), ['createdAt', 'updatedAt', 'receivedAt', 'transmissionDate']);
-  const sentDocumentIds = currentRole === 'office' ? new Set(visibleTransmissions
-    .filter((item) => item.fromOfficeId === currentUser.officeId)
-    .map((item) => item.documentId)) : undefined;
-  const canSeeDocument = (doc) => isDocumentVisibleToUser(doc, currentUser, { role: currentRole, sentDocumentIds });
-  const visibleDocuments = sortNewest(documents.filter(canSeeDocument), ['createdAt', 'updatedAt', 'dateReceived']);
-  const visibleArchives = archives.filter((archive) => visibleDocuments.some((doc) => doc.id === archive.documentId));
-  const visibleLogs = currentRole === 'admin' || currentRole === 'mayor'
-    ? logs
-    : logs.filter((log) => log.userId === currentUser?.id || visibleDocuments.some((doc) => doc.id === log.referenceId));
+  const visibleTransmissions = useMemo(
+    () => sortNewest(
+      transmissions.filter((transmission) => isTransmissionVisibleToUser(transmission, currentUser, { role: currentRole })),
+      ['createdAt', 'updatedAt', 'receivedAt', 'transmissionDate'],
+    ),
+    [transmissions, currentUser, currentRole],
+  );
+  const sentDocumentIds = useMemo(
+    () => (currentRole === 'office'
+      ? new Set(visibleTransmissions
+        .filter((item) => item.fromOfficeId === currentUser?.officeId)
+        .map((item) => item.documentId))
+      : undefined),
+    [currentRole, visibleTransmissions, currentUser?.officeId],
+  );
+  const visibleDocuments = useMemo(
+    () => sortNewest(
+      documents.filter((doc) => isDocumentVisibleToUser(doc, currentUser, { role: currentRole, sentDocumentIds })),
+      ['createdAt', 'updatedAt', 'dateReceived'],
+    ),
+    [documents, currentUser, currentRole, sentDocumentIds],
+  );
+  const visibleDocumentIdSet = useMemo(
+    () => new Set(visibleDocuments.map((doc) => doc.id)),
+    [visibleDocuments],
+  );
+  const visibleArchives = useMemo(
+    () => archives.filter((archive) => visibleDocumentIdSet.has(archive.documentId)),
+    [archives, visibleDocumentIdSet],
+  );
+  const visibleLogs = useMemo(
+    () => (currentRole === 'admin' || currentRole === 'mayor'
+      ? logs
+      : logs.filter((log) => log.userId === currentUser?.id || visibleDocumentIdSet.has(log.referenceId))),
+    [currentRole, logs, currentUser?.id, visibleDocumentIdSet],
+  );
 
   const primaryPageCollection = {
     documents: [visibleDocuments, 'documents', 'Documents'],

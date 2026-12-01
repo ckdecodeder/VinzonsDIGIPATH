@@ -1,4 +1,5 @@
 import * as pdfjs from 'pdfjs-dist';
+import { zipSync } from 'fflate';
 import { isPdfMedia, resolveUploadUrl } from './mediaUrl';
 import { readMediaBlob, mediaRequest } from './protectedMedia';
 import { imagePrintMarkup } from './printMarkup';
@@ -111,11 +112,8 @@ export const rotateImageAttachment = async (file, degrees = 90) => {
   };
 };
 
-const pdfFirstPageToCanvas = async (source) => {
-  const request = mediaRequest(source);
-  const doc = await pdfjs.getDocument({ url: request.url, httpHeaders: request.headers }).promise;
-  try {
-  const page = await doc.getPage(1);
+const renderPdfPageToCanvas = async (doc, pageNumber) => {
+  const page = await doc.getPage(pageNumber);
   const viewport = page.getViewport({ scale: 2 });
   const canvas = document.createElement('canvas');
   canvas.width = Math.floor(viewport.width);
@@ -123,21 +121,41 @@ const pdfFirstPageToCanvas = async (source) => {
   const context = canvas.getContext('2d');
   await page.render({ canvasContext: context, viewport, canvas }).promise;
   return canvas;
-  } finally { await doc.destroy(); }
 };
 
-const attachmentToCanvas = async (file) => {
+const downloadPdfAsRaster = async (file, format) => {
   const source = getAttachmentSource(file);
   if (!source) throw new Error('No scanned file is available to convert.');
-
-  if (isPdfAttachment(file)) {
-    return pdfFirstPageToCanvas(source);
+  const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
+  const ext = format === 'jpeg' ? 'jpg' : 'png';
+  const request = mediaRequest(source);
+  const doc = await pdfjs.getDocument({ url: request.url, httpHeaders: request.headers }).promise;
+  try {
+    if (doc.numPages <= 1) {
+      const canvas = await renderPdfPageToCanvas(doc, 1);
+      const blob = await canvasToBlob(canvas, mime, 0.92);
+      if (!blob) throw new Error('Unable to convert the scanned file.');
+      const url = URL.createObjectURL(blob);
+      triggerDownload(url, getDownloadName(file, ext));
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      return;
+    }
+    const base = (file?.name || 'scanned-document').replace(/\.[^.]+$/, '');
+    const entries = {};
+    for (let pageNum = 1; pageNum <= doc.numPages; pageNum += 1) {
+      const canvas = await renderPdfPageToCanvas(doc, pageNum);
+      const blob = await canvasToBlob(canvas, mime, 0.92);
+      if (!blob) throw new Error(`Unable to convert PDF page ${pageNum}.`);
+      const padded = String(pageNum).padStart(String(doc.numPages).length, '0');
+      entries[`${base}-page-${padded}.${ext}`] = new Uint8Array(await blob.arrayBuffer());
+    }
+    const zipBlob = new Blob([zipSync(entries, { level: 0 })], { type: 'application/zip' });
+    const url = URL.createObjectURL(zipBlob);
+    triggerDownload(url, `${base}-pages.zip`);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } finally {
+    await doc.destroy();
   }
-  if (isImageAttachment(file)) {
-    const image = await loadImageElement(source);
-    return imageToCanvas(image);
-  }
-  throw new Error('This file type cannot be converted.');
 };
 
 export const printImageAsPdf = async (file) => {
@@ -159,25 +177,20 @@ export const printImageAsPdf = async (file) => {
 };
 
 const downloadRaster = async (file, format) => {
-  const canvas = await attachmentToCanvas(file);
+  if (isPdfAttachment(file)) {
+    await downloadPdfAsRaster(file, format);
+    return;
+  }
+  const source = getAttachmentSource(file);
+  if (!source) throw new Error('No scanned file is available to convert.');
+  const image = await loadImageElement(source);
+  const canvas = imageToCanvas(image);
   const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
   const blob = await canvasToBlob(canvas, mime, 0.92);
   if (!blob) throw new Error('Unable to convert the scanned file.');
   const url = URL.createObjectURL(blob);
   triggerDownload(url, getDownloadName(file, format === 'jpeg' ? 'jpg' : 'png'));
-  URL.revokeObjectURL(url);
-};
-
-const printCanvasAsPdf = (canvas, file) => {
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
-  const popup = window.open('', '_blank', 'width=900,height=1100');
-  if (!popup) {
-    throw new Error('Allow popups to save the scanned file as PDF.');
-  }
-  popup.document.write(imagePrintMarkup(file?.name, dataUrl));
-  popup.document.close();
-  popup.focus();
-  popup.print();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 };
 
 /** Download a scanned attachment in original, pdf, jpeg, or png format. */
@@ -201,9 +214,7 @@ export const downloadAttachment = async (file, format = 'original') => {
       await printImageAsPdf(file);
       return;
     }
-    const canvas = await attachmentToCanvas(file);
-    printCanvasAsPdf(canvas, file);
-    return;
+    throw new Error('This file type cannot be converted to PDF.');
   }
 
   if (format === 'jpeg' || format === 'png') {

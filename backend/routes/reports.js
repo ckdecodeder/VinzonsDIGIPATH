@@ -18,7 +18,8 @@ const {
   normalizeWorkflowStatus,
 } = require('../utils/helpers');
 const {
-  getScopedDocumentQueryWithTransmissions,
+  getScopedDocumentReadQuery,
+  getVisibleDocumentIdsSql,
   getScopedTransmissionQuery,
 } = require('../utils/documentScope');
 
@@ -111,12 +112,10 @@ const buildReportData = async (req, category, dateFrom, dateTo) => {
     throw createHttpError('Activity reports are available to Admin and Mayor users only', 403);
   }
 
-  const scope = await getScopedDocumentQueryWithTransmissions(req);
   const model = Document._Model;
+  const scope = getScopedDocumentReadQuery(req, model);
   // An archive can fall in range even when its visible document was registered years earlier.
-  const visibleIds = model.sequelize.getQueryInterface().queryGenerator.selectQuery(model.getTableName(), {
-    attributes: ['id'], where: Document._buildWhere(scope),
-  }, model).replace(/;$/, '');
+  const visibleIds = getVisibleDocumentIdsSql(req, model, Document);
   const range = field => reportDateCandidates(field, dateFrom, dateTo);
   const [documents, transmissions, archives, logs] = await Promise.all([
     Document.find(andFilters(scope, range('dateReceived')))

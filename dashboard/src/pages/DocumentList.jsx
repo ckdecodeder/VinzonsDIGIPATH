@@ -533,9 +533,14 @@ const DocumentList = ({
     });
 
   const totalPages = Math.max(1, Math.ceil(filteredDocs.length / pageSize));
-  const paginatedDocs = filteredDocs.slice((page - 1) * pageSize, page * pageSize);
-  const showFrom = filteredDocs.length ? (page - 1) * pageSize + 1 : 0;
-  const showTo = Math.min(filteredDocs.length, page * pageSize);
+  const safePage = Math.min(page, totalPages);
+  const paginatedDocs = filteredDocs.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const showFrom = filteredDocs.length ? (safePage - 1) * pageSize + 1 : 0;
+  const showTo = Math.min(filteredDocs.length, safePage * pageSize);
+
+  useEffect(() => {
+    setPage((current) => Math.min(current, totalPages));
+  }, [totalPages]);
 
   const handlePageSizeChange = (value) => {
     setPageSize(value);

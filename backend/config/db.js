@@ -4,9 +4,16 @@ let sequelizeInstance = null;
 let _isConnected = false;
 
 if (process.env.DATABASE_URL) {
+  const poolMax = Number(process.env.DB_POOL_MAX);
   sequelizeInstance = new Sequelize(process.env.DATABASE_URL, {
     dialect: 'postgres',
     logging: false,
+    pool: {
+      max: Number.isFinite(poolMax) && poolMax >= 5 ? Math.floor(poolMax) : 20,
+      min: 0,
+      acquire: 30000,
+      idle: 10000,
+    },
   });
 }
 

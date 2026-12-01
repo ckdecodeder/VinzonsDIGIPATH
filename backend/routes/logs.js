@@ -29,7 +29,10 @@ router.get('/', allRoles, asyncHandler(async (req, res) => {
     const users = await User.find({ $or: ['fname', 'mname', 'lname'].map((field) => ({ [field]: contains(term) })) }).select('id').lean();
     filter.$or = ['details', 'referenceId', 'action'].map((field) => ({ [field]: contains(term) }));
     if (users.length) filter.$or.push({ userId: { $in: users.map((user) => user.id) } });
-    if (req.query.searchActions) filter.$or.push({ action: { $in: String(req.query.searchActions).split(',').slice(0, 100) } });
+    if (req.query.searchActions) {
+      const actions = String(req.query.searchActions).split(',').map(s => s.trim()).filter(Boolean).slice(0, 100);
+      if (actions.length) filter.$or.push({ action: { $in: actions } });
+    }
   }
   const query = andFilters(scope, filter);
   if (req.query.mode === 'complete') {
@@ -44,7 +47,12 @@ router.get('/', allRoles, asyncHandler(async (req, res) => {
 
 router.post('/', adminOnly, asyncHandler(async (req, res) => {
   requireFields(req.body, ['action']);
-  const log = new Log({ ...req.body, userId: req.user.id, id: req.body.id || generateId('LOG') });
+  const log = new Log({
+    ...req.body,
+    userId: req.user.id,
+    id: req.body.id || generateId('LOG'),
+    timestamp: req.body.timestamp || new Date().toISOString(),
+  });
   await log.save();
   res.json(log);
 }));

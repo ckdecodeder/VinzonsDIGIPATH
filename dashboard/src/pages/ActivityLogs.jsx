@@ -189,7 +189,10 @@ const ActivityLogs = ({ logs = [], users = defaultUsers, scoped = false }) => {
     const controller = new AbortController();
     setLoading(true); setError('');
     const timer = setTimeout(() => {
-      const searchActions = Object.keys(actionConfig).filter((action) => formatActionLabel(action).toLowerCase().includes(search.trim().toLowerCase())).join(',');
+      const trimmedSearch = search.trim().toLowerCase();
+      const searchActions = trimmedSearch
+        ? Object.keys(actionConfig).filter((action) => formatActionLabel(action).toLowerCase().includes(trimmedSearch)).join(',')
+        : '';
       logService.getPage({ search, action: filterAction, userId: filterUser, reference: filterReference,
         dateFrom, dateTo, page, limit: pageSize, searchActions }, { signal: controller.signal }).then((value) => {
         if (!controller.signal.aborted) setResult(value);
@@ -204,7 +207,7 @@ const ActivityLogs = ({ logs = [], users = defaultUsers, scoped = false }) => {
     const off = realtimeClient.on('data:invalidate', (message) => {
       if (!message.collections?.length || message.collections.includes('logs')) setRevision((value) => value + 1);
     });
-    const reconnect = realtimeClient.on('connection:open', () => setRevision((value) => value + 1));
+    const reconnect = realtimeClient.on('connection:reconnect', () => setRevision((value) => value + 1));
     return () => { off(); reconnect(); };
   }, []);
 

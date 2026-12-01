@@ -117,7 +117,7 @@ const performRequest = async (path, options = {}, responseType = 'json') => {
         ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
     });
   } catch (error) {
-    if (error.status === 401 && token && token === getAuthToken() && path !== '/auth/login') notifyAuthExpired();
+    if (error.status === 401 && (!token || token === getAuthToken()) && path !== '/auth/login' && !path.startsWith('/public/')) notifyAuthExpired();
     if (['NETWORK_ERROR', 'TIMEOUT', 'INVALID_RESPONSE'].includes(error.code)) recoverApiConnection();
     throw error;
   }

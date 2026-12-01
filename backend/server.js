@@ -79,6 +79,11 @@ const startServer = async () => {
   });
 
   app.use('/api', apiRoutes);
+  app.use((err, req, res, next) => {
+    console.error('Unhandled request error:', { name: err?.name, status: err?.status || 500 });
+    if (res.headersSent) return next(err);
+    res.status(err?.status || 500).json({ message: err?.status ? err.message : 'The operation could not be completed. Please retry.' });
+  });
 
   const PORT = process.env.PORT || 5000;
   const HOST = process.env.HOST || '0.0.0.0';

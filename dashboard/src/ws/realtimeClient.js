@@ -3,11 +3,7 @@ import { authService } from '../api/documentService';
 
 const getAuthToken = () => {
   if (typeof sessionStorage !== 'undefined') {
-    const sessionToken = sessionStorage.getItem('dp_authToken');
-    if (sessionToken) return sessionToken;
-  }
-  if (typeof localStorage !== 'undefined') {
-    return localStorage.getItem('dp_authToken');
+    return sessionStorage.getItem('dp_authToken');
   }
   return null;
 };
@@ -70,6 +66,7 @@ export class RealtimeClient {
     this.shouldConnect = false;
     this.connected = false;
     this.authenticated = false;
+    this.hasConnectedOnce = false;
     this.activeChannels = new Set();
     this.reconnectAttempt = 0;
     this.closing = false;
@@ -149,12 +146,18 @@ export class RealtimeClient {
       }
 
       if (message.type === 'auth:ok') {
+        const isReconnect = this.hasConnectedOnce;
+        this.hasConnectedOnce = true;
         this.connected = true;
         this.authenticated = true;
         this.activeChannels.forEach((channel) => {
           ws.send(JSON.stringify({ type: 'subscribe', channel }));
         });
-        this.emit('connection:open', message);
+        const openPayload = { ...message, isReconnect };
+        this.emit('connection:open', openPayload);
+        if (isReconnect) {
+          this.emit('connection:reconnect', openPayload);
+        }
         return;
       }
 
@@ -198,6 +201,7 @@ export class RealtimeClient {
     this.clearReconnect();
     this.connected = false;
     this.authenticated = false;
+    this.hasConnectedOnce = false;
 
     const ws = this.ws;
     this.ws = null;

@@ -115,6 +115,10 @@ test('switching session discards the previous user results and device-only loads
   await loader.load(['device']);
   assert.equal(documents, 1);
   assert.equal(sectionsForPage('dashboard', 'Admin').includes('logs'), false);
+  assert.equal(sectionsForPage('dashboard', 'Admin').includes('archives'), true);
+  assert.equal(sectionsForPage('dashboard', 'Mayor').includes('archives'), true);
+  assert.equal(sectionsForPage('dashboard', 'Office').includes('archives'), false);
+  assert.equal(sectionsForPage('dashboard', 'Receptionist').includes('archives'), false);
   assert.equal(sectionsForPage('documents', 'Admin').includes('senderNotifications'), false);
   assert.equal(sectionsForPage('add-document', 'Receptionist').includes('senderNotifications'), false);
 });

@@ -227,3 +227,25 @@ test('CORS rejects untrusted public origins and publicApiUrl ignores spoofed for
     }
   }
 });
+
+test('ModelWrapper keeps non-null $in values alongside null and guards non-array JSONB fields', () => {
+  const { Op } = require('sequelize');
+  const { ModelWrapper } = require('../models/ModelWrapper');
+  const wrapper = new ModelWrapper({});
+  const translatedIn = wrapper._buildWhere({ status: { $in: [null, '', 'Pending', 'Signed'] } });
+  const branches = translatedIn.status[Op.or];
+  assert.ok(branches.some(b => b[Op.is] === null));
+  assert.ok(branches.some(b => b[Op.eq] === ''));
+  assert.ok(branches.some(b => Array.isArray(b[Op.in]) && b[Op.in].includes('Pending') && b[Op.in].includes('Signed')));
+
+  const translatedJsonb = wrapper._buildWhere({ 'timeline.userId': 'USR-001' });
+  const sql = translatedJsonb[Op.and][0].val;
+  assert.match(sql, /jsonb_typeof\("timeline"\) = 'array'/);
+});
+
+test('models index exposes setSmsNotify without circularly requiring utils/realtime', () => {
+  const models = require('../models');
+  assert.equal(typeof models.setSmsNotify, 'function');
+  const source = fs.readFileSync(path.resolve(__dirname, '../models/index.js'), 'utf8');
+  assert.equal(source.includes("require('../utils/realtime')"), false);
+});
