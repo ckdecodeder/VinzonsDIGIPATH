@@ -254,7 +254,7 @@ if (OfficeModel) require('../utils/officeAssignments').installOfficeAssignmentLo
 let smsService;
 let smsNotify = () => {};
 const setSmsNotify = (fn) => { smsNotify = typeof fn === 'function' ? fn : () => {}; };
-if (DocumentModel) require('../utils/sms').installSmsDocumentHooks({ DocumentModel, SmsNotificationModel,
+if (DocumentModel) require('../utils/sms').installSmsDocumentHooks({ DocumentModel, SmsNotificationModel, OfficeModel,
   ready: () => require('../services/httpSms').getSmsConfig().ready,
   onQueued: () => smsService?.wake?.() });
 smsService = require('../services/smsOutbox').createSmsOutboxService({ DocumentModel, SmsNotificationModel,

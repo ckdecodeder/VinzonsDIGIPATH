@@ -37,6 +37,53 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-12-02] — Include municipal office names in sender SMS messages
+
+- **Type / state:** FEATURE / LOCAL on `main` based on `605b764` (uncommitted local checkout).
+- **Author / time:** Antigravity; 2026-12-02 11:23 Asia/Manila
+- **Request / reason:** User asked to improve transaction SMS messages by including the involved municipal office name(s) in the message text (Ponytail mode).
+- **Branch / revision:** `main` based on `605b764`.
+- **Changes / files:**
+  - `backend/utils/sms.js`: added office-name SMS templates (`officeTemplates`), ASCII/URL sanitization (`cleanOffice`), multi-office formatting (`formatToOffices`), and 160-character single-SMS cap (`fitSms`) in `buildSmsContent()`; updated `documentSmsEvents()` to attach `officeId` and routed `toOfficeIds` (from `sendHistory` / `destinationOfficeId`) when present; updated `installSmsDocumentHooks()` to resolve office names in a single transactional `OfficeModel.findAll()` query.
+  - `backend/models/index.js`: passed `OfficeModel` into `installSmsDocumentHooks()`.
+  - `backend/test/httpSms.test.js`: added unit test verifying office-named SMS templates, multi-office routing, 160-char/ASCII/URL/privacy enforcement, and `documentSmsEvents` office extraction.
+- **Data / configuration impact:** None (no schema or `.env` changes; affects newly queued SMS messages only).
+- **Backup / recovery evidence:** Local checkout only.
+- **Validation:** Backend unit tests (12 non-DB test files): **72/72 passed** (`node --test`). `git diff --check` passed. Not run: PostgreSQL `smsOutbox.integration.test.js` (requires `WORKFLOW_TEST_DATABASE_URL`) and live handset SMS send.
+- **Publication / deployment:** Local checkout only; restart `npm run dev:backend` to load the updated SMS templates.
+- **Rollback:** Revert `backend/utils/sms.js`, `backend/models/index.js`, and `backend/test/httpSms.test.js`.
+- **Outstanding / next action:** Restart `npm run dev:backend` before live demo so new SMS notifications include office names.
+
+## [2026-12-02] — Adjust Final Defense guide to skip hardware connection and system startup
+
+- **Type / state:** DOCS / LOCAL on `main` based on `605b764` (uncommitted local checkout).
+- **Author / time:** Antigravity; 2026-12-02 08:28 Asia/Manila
+- **Request / reason:** User asked to skip the part covering connecting the hardware and opening the system so the guide starts directly with the presentation.
+- **Branch / revision:** `main` based on `605b764`.
+- **Changes / files:**
+  - `docs/final-defense-guide.html`: removed Part 0 (Pre-Defense Setup & Hardware Readiness), updated Hero stats (`9 Parts`, `Intro → Q&A`, `~20 Min`), bottom stepper initial label (`Part 1 · Intro`), and Reset All confirmation prompt to reflect 9 parts (50 checklist items).
+- **Data / configuration impact:** None.
+- **Backup / recovery evidence:** Local documentation file only.
+- **Validation:** Verified inline JavaScript syntax, 9 parts (`part-1` through `part-9`), 9 scrollable checklists, and 50 unique checkbox IDs via Node check.
+- **Publication / deployment:** Local checkout only; no commit, push, or deployment performed.
+- **Rollback:** Restore Part 0 in `docs/final-defense-guide.html` and revert this `CHANGELOG.md` entry.
+- **Outstanding / next action:** Review adjusted guide on phone; apply any further tweaks requested by the user.
+
+## [2026-12-02] — Add interactive mobile-friendly Final Defense presentation guide
+
+- **Type / state:** DOCS / LOCAL on `main` based on `605b764` (uncommitted local checkout).
+- **Author / time:** Antigravity; 2026-12-02 07:57 Asia/Manila
+- **Request / reason:** User requested a clear, detailed, mobile-friendly interactive web HTML step-by-step guide for presenting both the Vinzons DigiPath system and the physical scanning/sorting device at Final Defense, with a scrollable checklist on every part.
+- **Branch / revision:** `main` based on `605b764`.
+- **Changes / files:**
+  - `docs/final-defense-guide.html`: created a standalone, zero-dependency, offline-capable, mobile-first HTML presentation guide covering 10 parts (Pre-Defense Setup, Opening & System Overview, Physical Device Walkthrough, Admin & Device Telemetry, Live Scanning/OCR/3-Layer Sorting, Figure 5 End-to-End Workflow, Public Tracking & Live httpSMS, Official Reports/Audit/Security, Panel Q&A Cheat Sheet with 12 expandable answers, and Emergency Fallback Playbook). Includes a dedicated scrollable interactive checklist for every part (60 items total with `localStorage` persistence, Expand/Scroll toggle, and per-part All/Clear), overall progress bar, live presentation timer, Light/Dark mode toggle, Full Guide vs. Checklists-Only Stage Mode toggle, sticky horizontal part navigation, bottom Prev/Next stepper, and tap-to-copy setup commands.
+- **Data / configuration impact:** None.
+- **Backup / recovery evidence:** Local documentation file only; no application, database, Pi, or environment changes.
+- **Validation:** Verified inline JavaScript syntax (`new Function`), 10 parts, 10 scrollable checklists, 60 unique checkbox `data-id` keys, and 0 external network dependencies via Node check. Live mobile browser rendering not executed from this session.
+- **Publication / deployment:** Local checkout only; no commit, push, or deployment performed.
+- **Rollback:** Delete `docs/final-defense-guide.html` and revert this `CHANGELOG.md` entry.
+- **Outstanding / next action:** Open `docs/final-defense-guide.html` on mobile phone (copied directly for offline use or served over LAN) and run through Part 0 pre-defense setup before this afternoon's defense.
+
 ## [2026-12-02] — Hotfix: Allow production Vercel CORS origin and preserve Sequelize expressions in ModelWrapper
 
 - **Type / state:** FIX / LOCAL on `main` based on `5da7dea` (uncommitted local checkout).

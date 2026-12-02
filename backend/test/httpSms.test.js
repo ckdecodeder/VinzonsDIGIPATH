@@ -127,3 +127,48 @@ test('documentSmsEvents skips Pending Review hardware scans, resolves scanner_in
   assert.deepEqual(documentSmsEvents(makeRow({ id: 'D4', status: 'Returned to Sender', timeline: [{ id: 'T2', action: 'document_returned_to_sender', userId: 'U1' }] }, { timeline: [] }), false),
     [{ key: 'T2', action: 'returned_to_sender', userId: 'U1' }]);
 });
+
+test('buildSmsContent includes municipal office names while preserving 160-char ASCII privacy limits', () => {
+  const doc = { trackingNumber: 'TRK-2026-0001', subject: 'Private subject', remarks: 'secret' };
+  assert.equal(
+    buildSmsContent(doc, 'document_scanned', { officeName: 'Reception Desk' }),
+    'DigiPath TRK-2026-0001: Your document was scanned and registered at Reception Desk.',
+  );
+  assert.equal(
+    buildSmsContent(doc, 'document_routed', { fromOfficeName: 'Reception Desk', toOfficeNames: ['Office of the Mayor'] }),
+    'DigiPath TRK-2026-0001: Your document was sent from Reception Desk to Office of the Mayor.',
+  );
+  assert.equal(
+    buildSmsContent(doc, 'document_routed', { fromOfficeName: 'Mayor Office', toOfficeNames: ['Treasury', 'Engineering', 'Records'] }),
+    'DigiPath TRK-2026-0001: Your document was sent from Mayor Office to Treasury and 2 other offices.',
+  );
+  assert.equal(
+    buildSmsContent(doc, 'transmission_received', { officeName: 'Municipal Treasury' }),
+    'DigiPath TRK-2026-0001: Municipal Treasury confirmed receipt of your document.',
+  );
+  assert.equal(
+    buildSmsContent(doc, 'document_signed', { officeName: 'Office of the Mayor' }),
+    'DigiPath TRK-2026-0001: Your document was signed by Office of the Mayor.',
+  );
+  const longRoute = buildSmsContent(doc, 'document_routed', {
+    fromOfficeName: 'Office of the Municipal Mayor and Executive Administration https://evil.test',
+    toOfficeNames: ['Municipal Engineering and Infrastructure Development Office', 'Municipal Treasury and Revenue Collection Office'],
+  });
+  assert.ok(longRoute.length <= 160);
+  assert.doesNotMatch(longRoute, /https?:|Private|secret/);
+
+  const makeRow = (record, prev = {}) => ({ get: () => record, previous: key => prev[key], changed: () => false });
+  const routedEvents = documentSmsEvents(makeRow({
+    id: 'D5',
+    currentOfficeId: 'OFF-1',
+    sendHistory: [
+      { transmissionId: 'TRN-1', fromOfficeId: 'OFF-1', toOfficeId: 'OFF-2' },
+      { transmissionId: 'TRN-2', fromOfficeId: 'OFF-1', toOfficeId: 'OFF-3' },
+    ],
+    timeline: [
+      { id: 'E1', action: 'document_routed', userId: 'U1', officeId: 'OFF-1', referenceId: 'TRN-1' },
+      { id: 'E2', action: 'document_routed', userId: 'U1', officeId: 'OFF-1', referenceId: 'TRN-2' },
+    ],
+  }, { timeline: [] }), false);
+  assert.deepEqual(routedEvents, [{ key: 'E1', action: 'document_routed', userId: 'U1', officeId: 'OFF-1', toOfficeIds: ['OFF-2', 'OFF-3'] }]);
+});
