@@ -37,6 +37,29 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-12-02] — Enable portrait scan/preview orientation and colored + white paper auto-crop
+
+- **Type / state:** FEATURE / LOCAL on `main` based on `605b764` (uncommitted local checkout).
+- **Author / time:** Antigravity; 2026-12-02 11:58 Asia/Manila
+- **Request / reason:** User requested portrait orientation for both live scanning preview and post-scan preview while retaining auto-crop on both colored and white paper (Ponytail mode).
+- **Branch / revision:** `main` based on `605b764`.
+- **Changes / files:**
+  - `pi_ws_scanner.py`: added `180`/`flip` support and `_rotation_is_portrait()` in `_apply_preview_rotation()`; updated `_fit_to_preview()` and `_crop_paper()` to preserve portrait/landscape aspect bounds without stretching; updated `_scan_profile_from_payload()` and `_scan_output_dims()` to honor portrait orientation; added `DIGIPATH_AUTO_CROP_COLORED` (`1` default) with saturation-channel edge detection in `_collect_edge_maps()` and bed-contrast scoring in `_paper_color_ok()` and `_paper_brightness_score()` so both colored and white paper lock cleanly.
+  - `pi_ws_scanner.env.example`, local ignored `pi_ws_scanner.env`, and `VinzonsDIGIPATH-Pi/` (`pi_ws_scanner.py`, `pi_ws_scanner.env.example`, and LF-normalized `.env`): synced portrait orientation (`DIGIPATH_PREVIEW_ROTATE=90`, `720x1280` preview, `1080x1920` scan, `DIGIPATH_SCAN_ORIENTATION=portrait`) and `DIGIPATH_AUTO_CROP_COLORED=1` while preserving all existing motor/hall/backend settings.
+  - `dashboard/src/components/Scanner.jsx`: defaulted `paperGuideId` to `'letter-portrait'` and moved `Letter (Portrait)` to the top of `paperGuides`.
+  - `dashboard/src/index.css`: removed fixed `16 / 9` aspect ratio on `.scanner-scanned-preview-shell` and switched `.scanner-captured-gallery-item .scanner-scanned-preview-shell` to `3 / 4` so portrait post-scan previews render tall and readable.
+- **Data / configuration impact:** Local ignored `pi_ws_scanner.env` camera orientation/crop settings updated; no database schema or credential changes.
+- **Backup / recovery evidence:** Local checkout only.
+- **Validation:**
+  - `python -m py_compile pi_ws_scanner.py`: **passed** (exit 0).
+  - `npm --prefix dashboard test`: **150/150 passed**.
+  - `npm --prefix dashboard run build`: **passed** (`vite build` in 3.15s).
+  - `git diff --check`: **passed** (exit 0).
+  - Not run: OpenCV runtime self-test (no `cv2` installed on Windows laptop) and live Raspberry Pi physical white/colored paper capture test.
+- **Publication / deployment:** Local checkout only; deploy `pi_ws_scanner.py` + `pi_ws_scanner.env` to the Raspberry Pi (`sudo systemctl restart digipath-scanner`) and redeploy/reload dashboard to activate live.
+- **Rollback:** Revert `pi_ws_scanner.py`, `pi_ws_scanner.env.example`, `dashboard/src/components/Scanner.jsx`, `dashboard/src/index.css`, and restore landscape values in `pi_ws_scanner.env`.
+- **Outstanding / next action:** Deploy updated Pi script/env to the Raspberry Pi, restart `digipath-scanner`, verify text is upright (switch `DIGIPATH_PREVIEW_ROTATE` to `270` if upside down), and test 1 white + 1 colored sheet before defense.
+
 ## [2026-12-02] — Include municipal office names in sender SMS messages
 
 - **Type / state:** FEATURE / LOCAL on `main` based on `605b764` (uncommitted local checkout).

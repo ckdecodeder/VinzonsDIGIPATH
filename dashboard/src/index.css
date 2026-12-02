@@ -4376,8 +4376,8 @@ textarea.form-input.is-invalid:focus {
 
 .scanner-scanned-preview-shell {
   width: 100%;
-  aspect-ratio: 16 / 9;
-  max-height: min(56vh, 520px);
+  min-height: 220px;
+  max-height: min(64vh, 560px);
   margin: 0 auto;
   background: var(--bg-surface);
   border: 1px solid var(--border-light);
@@ -4390,8 +4390,10 @@ textarea.form-input.is-invalid:focus {
 
 .scanner-scanned-preview-image {
   display: block;
-  width: 100%;
-  height: 100%;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: min(64vh, 560px);
   object-fit: contain;
   background: var(--bg-surface);
 }
@@ -4411,9 +4413,16 @@ textarea.form-input.is-invalid:focus {
 }
 
 .scanner-captured-gallery-item .scanner-scanned-preview-shell {
-  aspect-ratio: 4 / 3;
-  max-height: none;
+  aspect-ratio: 3 / 4;
+  min-height: 0;
+  max-height: 360px;
   margin-bottom: 0.35rem;
+}
+
+.scanner-captured-gallery-item .scanner-scanned-preview-image {
+  width: 100%;
+  height: 100%;
+  max-height: none;
 }
 
 @media (max-width: 720px) {

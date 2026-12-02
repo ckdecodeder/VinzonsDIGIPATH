@@ -52,11 +52,11 @@ const OTHER_OFFICE_VALUE = '__external_source__';
 const PHYSICAL_CAMERA_VALUE = 'physical-scanner';
 
 const paperGuides = [
-  { id: 'letter-landscape', label: 'Letter', width: 11, height: 8.5, orientation: 'landscape' },
+  { id: 'letter-portrait', label: 'Letter (Portrait)', width: 8.5, height: 11, orientation: 'portrait' },
+  { id: 'letter-landscape', label: 'Letter (Landscape)', width: 11, height: 8.5, orientation: 'landscape' },
   { id: 'legal-landscape', label: 'Legal', width: 14, height: 8.5, orientation: 'landscape' },
   { id: 'a4-landscape', label: 'A4', width: 297, height: 210, orientation: 'landscape' },
   { id: 'id-card', label: 'ID / Card', width: 85.6, height: 53.98, orientation: 'landscape' },
-  { id: 'letter-portrait', label: 'Portrait', width: 8.5, height: 11, orientation: 'portrait' },
 ];
 
 const getPaperGuideLayout = (guide) => {
@@ -354,7 +354,7 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
   const [step, setStep] = useState(1);
   const [registeredDoc, setRegisteredDoc] = useState(null);
   const [cameraSource] = useState(PHYSICAL_CAMERA_VALUE);
-  const [paperGuideId, setPaperGuideId] = useState('letter-landscape');
+  const [paperGuideId, setPaperGuideId] = useState('letter-portrait');
   const [pagesToCaptureInput, setPagesToCaptureInput] = useState('1');
   const MAX_SCAN_ATTACHMENTS = 50; // keep in sync with backend MAX_ATTACHMENTS_PER_DOCUMENT
   const requiredCaptureCount = (() => {
