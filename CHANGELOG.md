@@ -37,6 +37,21 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-12-02] — Auto-rotate captured scan preview and PDF to upright portrait in dashboard
+
+- **Type / state:** FEATURE / LOCAL on `main` based on `bca7742` (uncommitted local checkout).
+- **Author / time:** Antigravity; 2026-12-02 12:36 Asia/Manila
+- **Request / reason:** User asked to keep the live Pi preview untouched and make only the post-capture preview (and saved PDF) upright portrait (`+90°` CW for sideways landscape captures).
+- **Branch / revision:** `main` based on `bca7742`.
+- **Changes / files:**
+  - `dashboard/src/components/Scanner.jsx`: added `renderRotatedImage()` and updated `loadCapturedPage()` / `createScannedDocumentPdf()` to auto-rotate sideways landscape captures `+90°` clockwise into upright portrait whenever a portrait paper guide is selected (while bypassing `readMediaBlob` for already-rotated `data:` URLs); wired `rotateCapturedPage()` on hardware capture so Step 2 ("Scanned Document") and Step 3 ("Review") render upright portrait immediately; added a **Rotate 90°** button per page in Step 2 so operators can adjust orientation before registering; preserved `rotation` in `sanitizeCapturedFiles()`.
+- **Data / configuration impact:** None (pure frontend canvas rotation on post-capture preview and saved PDF; Pi files untouched).
+- **Backup / recovery evidence:** Local checkout only.
+- **Validation:** `npm --prefix dashboard test` **150/150 passed**; `npm --prefix dashboard run build` **passed** (`vite build` in `2.83s`). Not run: live browser capture on physical Pi.
+- **Publication / deployment:** Local checkout only; commit & push `main` to deploy to Vercel (no Pi USB copy needed).
+- **Rollback:** Revert `dashboard/src/components/Scanner.jsx` to `bca7742`.
+- **Outstanding / next action:** Commit & push `main` if using Vercel, or refresh `localhost:5173`, then capture one page to confirm upright portrait preview and PDF.
+
 ## [2026-12-02] — Revert Pi scanner files only back to pre-portrait version (`4da2b8e`)
 
 - **Type / state:** FIX / REVERTED (LOCAL on `main` based on `bca7742`, Pi files restored from `4da2b8e`).

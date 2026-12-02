@@ -133,12 +133,38 @@ const blobToDataUrl = (blob, errorMessage) => new Promise((resolve, reject) => {
   reader.readAsDataURL(blob);
 });
 
-const loadCapturedPage = async (file) => {
-  const src = resolveUploadUrl(file?.dataUrl || file?.previewUrl || file?.url);
+const renderRotatedImage = (image, degrees = 0) => {
+  const normalized = ((Number(degrees) || 0) % 360 + 360) % 360;
+  if (normalized === 0) return null;
+  const swap = normalized === 90 || normalized === 270;
+  const width = swap ? image.naturalHeight : image.naturalWidth;
+  const height = swap ? image.naturalWidth : image.naturalHeight;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.translate(width / 2, height / 2);
+  ctx.rotate((normalized * Math.PI) / 180);
+  ctx.drawImage(image, -image.naturalWidth / 2, -image.naturalHeight / 2);
+  return {
+    data: canvas.toDataURL('image/jpeg', 0.94),
+    width,
+    height,
+    rotation: normalized,
+  };
+};
+
+const loadCapturedPage = async (file, { autoPortrait = false, forceRotation = null } = {}) => {
+  const useOriginal = forceRotation !== null && Boolean(file?.url);
+  const src = resolveUploadUrl(
+    useOriginal ? file.url : (file?.dataUrl || file?.previewUrl || file?.url),
+  );
   if (!src) throw new Error('A captured page is missing its image URL.');
 
-  const blob = await readMediaBlob(src);
-  const objectUrl = URL.createObjectURL(blob);
+  const isDataUrl = src.startsWith('data:');
+  const blob = isDataUrl ? null : await readMediaBlob(src);
+  const objectUrl = isDataUrl ? src : URL.createObjectURL(blob);
 
   try {
     const image = new Image();
@@ -147,16 +173,26 @@ const loadCapturedPage = async (file) => {
       image.onerror = () => reject(new Error(`Unable to read captured page "${file.name || 'scan'}".`));
       image.src = objectUrl;
     });
-    if (!blob.type.startsWith('image/')) {
+    if (blob && !blob.type.startsWith('image/')) {
       throw new Error(`Captured page "${file.name || 'scan'}" is not an image.`);
     }
+    const targetRotation = forceRotation !== null
+      ? forceRotation
+      : (autoPortrait && file?.rotation === undefined && image.naturalWidth > image.naturalHeight ? 90 : 0);
+    if (targetRotation) {
+      const rotated = renderRotatedImage(image, targetRotation);
+      if (rotated) return rotated;
+    }
     return {
-      data: await blobToDataUrl(blob, `Unable to prepare captured page "${file.name || 'scan'}" for the PDF.`),
+      data: isDataUrl
+        ? src
+        : await blobToDataUrl(blob, `Unable to prepare captured page "${file.name || 'scan'}" for the PDF.`),
       width: image.naturalWidth,
       height: image.naturalHeight,
+      rotation: forceRotation !== null ? ((Number(forceRotation) || 0) % 360 + 360) % 360 : (file?.rotation ?? 0),
     };
   } finally {
-    URL.revokeObjectURL(objectUrl);
+    if (!isDataUrl) URL.revokeObjectURL(objectUrl);
   }
 };
 
@@ -173,7 +209,7 @@ const createScannedDocumentPdf = async (files, guide) => {
   });
 
   for (let index = 0; index < files.length; index += 1) {
-    const page = await loadCapturedPage(files[index]);
+    const page = await loadCapturedPage(files[index], { autoPortrait: orientation === 'portrait' });
     if (index > 0) pdf.addPage([pageWidth, pageHeight], orientation);
     const scale = Math.min(pageWidth / page.width, pageHeight / page.height);
     const width = page.width * scale;
@@ -386,6 +422,7 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
         size: file.size,
         url: file.url || file.previewUrl || undefined,
         dataUrl: file.dataUrl,
+        rotation: file.rotation,
         source: file.source || 'scanner',
         uploadedAt: file.uploadedAt,
       });
@@ -585,22 +622,64 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
     : (device?.payload?.streamIs2K === true || is2kResolution(deviceStreamResolution || {}));
   const adaptiveStreamFps = Number(device?.payload?.adaptiveStreamFps || device?.payload?.previewFps || 0);
   const isCapturedPdf = isPdfMedia(capturedImage, capturedFileType);
-  const renderCapturedImageGallery = (alt) => (
+  const rotateCapturedPage = useCallback(async (fileId, { autoPortrait = false, stepDegrees = 90 } = {}) => {
+    const target = capturedImagesRef.current.find((item) => item.id === fileId);
+    if (!target || isPdfMedia(target.dataUrl || target.previewUrl || target.url, target.type)) return;
+    try {
+      const nextRotation = autoPortrait ? null : (((target.rotation ?? 0) + stepDegrees) % 360 + 360) % 360;
+      const rendered = await loadCapturedPage(target, { autoPortrait, forceRotation: nextRotation });
+      const updated = capturedImagesRef.current.map((item) => (
+        item.id === fileId
+          ? {
+            ...item,
+            dataUrl: rendered.rotation === 0 ? undefined : rendered.data,
+            rotation: rendered.rotation,
+          }
+          : item
+      ));
+      capturedImagesRef.current = sanitizeCapturedFiles(updated);
+      setCapturedImages(capturedImagesRef.current);
+      if (capturedImagesRef.current[0]?.id === fileId) {
+        setCapturedImage(rendered.rotation === 0 ? resolveUploadUrl(target.url) : rendered.data);
+      }
+    } catch {
+      // Keep original preview if browser canvas rotation cannot decode the image.
+    }
+  }, []);
+
+  const renderCapturedImageGallery = (alt, { allowRotate = false } = {}) => (
     <div
       className={`scanner-captured-gallery${capturedImages.length > 2 ? ' scanner-gallery-scroll' : ''}`}
       role="region"
       aria-label={`${alt}, ${capturedImages.length} ${capturedImages.length === 1 ? 'page' : 'pages'}`}
       tabIndex={capturedImages.length > 2 ? 0 : undefined}
     >
-      {capturedImages.map((file, index) => (
-        <div className="scanner-captured-gallery-item" key={file.id || `${file.url}-${index}`}>
-          {renderScannedDocumentPreview(file.previewUrl || file.url, {
-            alt: `${alt} ${index + 1}`,
-            isPdf: isPdfMedia(file.previewUrl || file.url, file.type),
-          })}
-          <span>Page {index + 1} of {capturedImages.length}</span>
-        </div>
-      ))}
+      {capturedImages.map((file, index) => {
+        const previewSrc = file.dataUrl || file.previewUrl || file.url;
+        const isPdf = isPdfMedia(previewSrc, file.type);
+        return (
+          <div className="scanner-captured-gallery-item" key={file.id || `${file.url}-${index}`}>
+            {renderScannedDocumentPreview(previewSrc, {
+              alt: `${alt} ${index + 1}`,
+              isPdf,
+            })}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', marginTop: '0.35rem' }}>
+              <span>Page {index + 1} of {capturedImages.length}</span>
+              {allowRotate && !isPdf && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  onClick={() => rotateCapturedPage(file.id, { stepDegrees: 90 })}
+                  title="Rotate captured page 90° clockwise"
+                  style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }}
+                >
+                  <RotateCw size={12} /> Rotate 90°
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
   const deviceId = device?.id;
@@ -1161,6 +1240,9 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
           captureFile,
         ]);
         setCapturedImages(capturedImagesRef.current);
+        if (selectedPaperGuide.orientation === 'portrait' && !isPdfMedia(scannedUrl, scannedType)) {
+          rotateCapturedPage(captureFile.id, { autoPortrait: true });
+        }
         const autoSubject = resolveAutoSubject(doc);
         const autoSender = doc.senderName && doc.senderName !== 'Scanner Device' ? doc.senderName : '';
         const autoDate = normalizeDateForInput(doc.dateReceived);
@@ -2178,7 +2260,7 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
                 </h3>
               </div>
               {capturedImages.length ? (
-                renderCapturedImageGallery('Scanned document')
+                renderCapturedImageGallery('Scanned document', { allowRotate: true })
               ) : (
                 <div className="scanner-preview-empty" style={{ minHeight: '220px' }}>
                   <ImageIcon size={28} />
