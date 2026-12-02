@@ -663,17 +663,16 @@ const Scanner = ({ onCapture, onEditDocument, onOpenRecord, currentUser, offices
               alt: `${alt} ${index + 1}`,
               isPdf,
             })}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', marginTop: '0.35rem' }}>
+            <div className="scanner-captured-meta">
               <span>Page {index + 1} of {capturedImages.length}</span>
               {allowRotate && !isPdf && (
                 <button
                   type="button"
-                  className="btn btn-sm btn-secondary"
+                  className="btn btn-sm btn-secondary scanner-rotate-btn"
                   onClick={() => rotateCapturedPage(file.id, { stepDegrees: 90 })}
                   title="Rotate captured page 90° clockwise"
-                  style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }}
                 >
-                  <RotateCw size={12} /> Rotate 90°
+                  <RotateCw size={13} /> Rotate 90°
                 </button>
               )}
             </div>

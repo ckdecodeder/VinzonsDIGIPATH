@@ -37,6 +37,22 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-12-02] — Polish portrait post-capture document preview layout and Rotate button
+
+- **Type / state:** FIX / LOCAL on `main` based on `bca7742` (uncommitted local checkout).
+- **Author / time:** Antigravity; 2026-12-02 12:55 Asia/Manila
+- **Request / reason:** User asked to improve the appearance of the post-capture portrait preview in Step 2 ("Scanned Document"), which was constrained to 360px height with wide blank margins and an oversized 44px Rotate button.
+- **Branch / revision:** `main` based on `bca7742`.
+- **Changes / files:**
+  - `dashboard/src/index.css`: gave `.scanner-scanned-preview-shell` a soft elevated tray backdrop (`var(--bg-elevated)`) with padding and paper elevation shadow (`box-shadow` + `border-radius: 6px`) on `.scanner-scanned-preview-image`; expanded single-page (`:only-child`) portrait preview up to `min(70vh, 640px)` tall so the full document is large and readable; styled `.scanner-captured-meta` footer bar and compact `34px` `.scanner-rotate-btn`.
+  - `dashboard/src/components/Scanner.jsx`: wired `.scanner-captured-meta` and `.scanner-rotate-btn` in `renderCapturedImageGallery`.
+- **Data / configuration impact:** None.
+- **Backup / recovery evidence:** Local checkout only.
+- **Validation:** `npm --prefix dashboard run build` passed (`5.25s`); `npm --prefix dashboard test` **150/150 passed**; `git diff --check` passed.
+- **Publication / deployment:** Local checkout only; commit & push `main` to deploy to Vercel.
+- **Rollback:** Revert `dashboard/src/index.css` and `dashboard/src/components/Scanner.jsx`.
+- **Outstanding / next action:** Refresh local dashboard or Commit & Sync for Vercel and verify the larger portrait preview in Step 2.
+
 ## [2026-12-02] — Auto-rotate captured scan preview and PDF to upright portrait in dashboard
 
 - **Type / state:** FEATURE / LOCAL on `main` based on `bca7742` (uncommitted local checkout).
