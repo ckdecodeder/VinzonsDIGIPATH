@@ -37,6 +37,40 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-12-02] — Revert Pi scanner files only back to pre-portrait version (`4da2b8e`)
+
+- **Type / state:** FIX / REVERTED (LOCAL on `main` based on `bca7742`, Pi files restored from `4da2b8e`).
+- **Author / time:** Antigravity; 2026-12-02 12:24 Asia/Manila
+- **Request / reason:** User reported the scanner preview broke after the Pi portrait change and specified reverting **only the Pi files** back to last night's working version while keeping the dashboard changes (`bca7742`).
+- **Branch / revision:** `main` based on `bca7742`; Pi files restored directly from `4da2b8e`.
+- **Changes / files:**
+  - Restored byte-for-byte from `4da2b8e`: `VinzonsDIGIPATH-Pi/pi_ws_scanner.py`, `VinzonsDIGIPATH-Pi/pi_ws_scanner.env.example`, `pi_ws_scanner.py`, `pi_ws_scanner.env.example`.
+  - Restored local ignored `pi_ws_scanner.env` and LF-normalized `VinzonsDIGIPATH-Pi/.env` back to `DIGIPATH_PREVIEW_ROTATE=none`, `DIGIPATH_PREVIEW_WIDTH=1280`, `DIGIPATH_PREVIEW_HEIGHT=720`, `DIGIPATH_SCAN_WIDTH=1920`, `DIGIPATH_SCAN_HEIGHT=1080`, `DIGIPATH_SCAN_ORIENTATION=landscape`, and removed `DIGIPATH_AUTO_CROP_COLORED=1`.
+  - Kept `dashboard/src/components/Scanner.jsx` and `dashboard/src/index.css` at `bca7742`.
+- **Data / configuration impact:** Restored local ignored Pi `.env` camera/orientation values only; no database or credential changes.
+- **Backup / recovery evidence:** Verified zero diff against `4da2b8e` on all 4 restored Pi tracked files and zero diff against `bca7742` on dashboard files.
+- **Validation:** `python -m py_compile VinzonsDIGIPATH-Pi/pi_ws_scanner.py pi_ws_scanner.py` passed; `npm --prefix dashboard run build` passed.
+- **Publication / deployment:** Local checkout only; copy `VinzonsDIGIPATH-Pi` to USB → plug into Pi to restore last night's scanner preview.
+- **Rollback:** `git checkout bca7742 -- VinzonsDIGIPATH-Pi/pi_ws_scanner.py VinzonsDIGIPATH-Pi/pi_ws_scanner.env.example pi_ws_scanner.py pi_ws_scanner.env.example` if ever needed.
+- **Outstanding / next action:** Copy `VinzonsDIGIPATH-Pi` to USB and plug into the Pi so it reloads last night's working scanner script and `.env`.
+
+## [2026-12-02] — Revert Pi scanner files only back to pre-portrait version (`4da2b8e`)
+
+- **Type / state:** FIX / REVERTED (LOCAL on `main` based on `bca7742`, Pi files restored from `4da2b8e`).
+- **Author / time:** Antigravity; 2026-12-02 12:24 Asia/Manila
+- **Request / reason:** User reported the scanner preview broke after the Pi portrait change and specified reverting **only the Pi files** back to last night's working version while keeping the dashboard changes (`bca7742`).
+- **Branch / revision:** `main` based on `bca7742`; Pi files restored directly from `4da2b8e`.
+- **Changes / files:**
+  - Restored byte-for-byte from `4da2b8e`: `VinzonsDIGIPATH-Pi/pi_ws_scanner.py`, `VinzonsDIGIPATH-Pi/pi_ws_scanner.env.example`, `pi_ws_scanner.py`, `pi_ws_scanner.env.example`.
+  - Restored local ignored `pi_ws_scanner.env` and LF-normalized `VinzonsDIGIPATH-Pi/.env` back to `DIGIPATH_PREVIEW_ROTATE=none`, `DIGIPATH_PREVIEW_WIDTH=1280`, `DIGIPATH_PREVIEW_HEIGHT=720`, `DIGIPATH_SCAN_WIDTH=1920`, `DIGIPATH_SCAN_HEIGHT=1080`, `DIGIPATH_SCAN_ORIENTATION=landscape`, and removed `DIGIPATH_AUTO_CROP_COLORED=1`.
+  - Kept `dashboard/src/components/Scanner.jsx` and `dashboard/src/index.css` at `bca7742`.
+- **Data / configuration impact:** Restored local ignored Pi `.env` camera/orientation values only; no database or credential changes.
+- **Backup / recovery evidence:** Verified zero diff against `4da2b8e` on all 4 restored Pi tracked files and zero diff against `bca7742` on dashboard files.
+- **Validation:** `python -m py_compile VinzonsDIGIPATH-Pi/pi_ws_scanner.py pi_ws_scanner.py` passed; `npm --prefix dashboard run build` passed.
+- **Publication / deployment:** Local checkout only; copy `VinzonsDIGIPATH-Pi` to USB → plug into Pi to restore last night's scanner preview.
+- **Rollback:** `git checkout bca7742 -- VinzonsDIGIPATH-Pi/pi_ws_scanner.py VinzonsDIGIPATH-Pi/pi_ws_scanner.env.example pi_ws_scanner.py pi_ws_scanner.env.example` if ever needed.
+- **Outstanding / next action:** Copy `VinzonsDIGIPATH-Pi` to USB and plug into the Pi so it reloads last night's working scanner script and `.env`.
+
 ## [2026-12-02] — Enable portrait scan/preview orientation and colored + white paper auto-crop
 
 - **Type / state:** FEATURE / LOCAL on `main` based on `605b764` (uncommitted local checkout).

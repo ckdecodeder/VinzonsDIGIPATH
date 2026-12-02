@@ -9,7 +9,6 @@ import base64
 import glob
 import json
 import os
-import queue
 import re
 import select
 import signal
@@ -18,7 +17,6 @@ import subprocess
 import threading
 import time
 from collections import deque
-from contextlib import contextmanager
 from datetime import datetime
 
 # Quieter OpenCV logs; libjpeg MJPEG warnings are handled separately in _camera_read().
@@ -65,9 +63,7 @@ CAPTURE_MATCH_PREVIEW = os.environ.get("DIGIPATH_CAPTURE_MATCH_PREVIEW", "1").st
     "no",
     "off",
 )
-HIGH_RES_PREVIEW = (PREVIEW_WIDTH * PREVIEW_HEIGHT) >= (1920 * 1080)
 CAMERA_FPS = float(os.environ.get("DIGIPATH_STREAM_FPS", "20"))
-JPEG_QUALITY = int(os.environ.get("DIGIPATH_STREAM_JPEG_QUALITY", "92"))
 SCAN_JPEG_QUALITY = max(75, min(100, int(os.environ.get("DIGIPATH_SCAN_JPEG_QUALITY", "98"))))
 PREVIEW_JPEG_QUALITY = int(os.environ.get("DIGIPATH_PREVIEW_JPEG_QUALITY", "76"))
 STREAM_JPEG_MAX_BYTES = max(120_000, int(os.environ.get("DIGIPATH_STREAM_JPEG_MAX_BYTES", "650000")))
@@ -95,8 +91,6 @@ STREAM_SEND_WIDTHS = sorted(
     },
     reverse=True,
 ) or [1280]
-STREAM_SEND_INTERVAL = (1.0 / WS_MAX_FPS) if WS_MAX_FPS > 0 else 0.05
-STREAM_BUFFER_FRAMES = max(1, int(os.environ.get("DIGIPATH_STREAM_BUFFER_FRAMES", "1")))
 STREAM_DRIVER_DRAIN = max(1, int(os.environ.get("DIGIPATH_STREAM_DRIVER_DRAIN", "3")))
 CAMERA_READ_TIMEOUT_MS = max(500, int(os.environ.get("DIGIPATH_CAMERA_READ_TIMEOUT_MS", "4000")))
 CAMERA_READ_RETRIES = max(1, int(os.environ.get("DIGIPATH_CAMERA_READ_RETRIES", "2")))
@@ -127,15 +121,18 @@ AUTO_CROP_REQUIRE_BRIGHT = os.environ.get("DIGIPATH_AUTO_CROP_REQUIRE_BRIGHT", "
 # Soft preference — hard-reject only when paper is darker than background.
 AUTO_CROP_MIN_CONTRAST = max(0.0, float(os.environ.get("DIGIPATH_AUTO_CROP_MIN_CONTRAST", "8")))
 AUTO_CROP_MIN_SCORE = max(0.0, float(os.environ.get("DIGIPATH_AUTO_CROP_MIN_SCORE", "2.2")))
-# HSV gates (0-255): white paper is low-saturation & bright; colored paper uses bed contrast when enabled.
-AUTO_CROP_MAX_SATURATION = max(10.0, min(255.0, float(os.environ.get("DIGIPATH_AUTO_CROP_MAX_SATURATION", "70"))))
-AUTO_CROP_MIN_PAPER_VALUE = max(0.0, min(255.0, float(os.environ.get("DIGIPATH_AUTO_CROP_MIN_PAPER_VALUE", "160"))))
-AUTO_CROP_COLORED = os.environ.get("DIGIPATH_AUTO_CROP_COLORED", "1").strip().lower() not in (
+# Full-color mode (default ON): uses Lab color separation from the scanner tray so
+# full-color A4 pages and colored borders crop to the outer sheet edges.
+AUTO_CROP_ALLOW_COLOR = os.environ.get("DIGIPATH_AUTO_CROP_ALLOW_COLOR", "1").strip().lower() not in (
     "0",
     "false",
     "no",
     "off",
 )
+AUTO_CROP_MIN_COLOR_DIST = max(8.0, float(os.environ.get("DIGIPATH_AUTO_CROP_MIN_COLOR_DIST", "18")))
+# Legacy white-only HSV gates (used only when DIGIPATH_AUTO_CROP_ALLOW_COLOR=0).
+AUTO_CROP_MAX_SATURATION = max(10.0, min(255.0, float(os.environ.get("DIGIPATH_AUTO_CROP_MAX_SATURATION", "70"))))
+AUTO_CROP_MIN_PAPER_VALUE = max(0.0, min(255.0, float(os.environ.get("DIGIPATH_AUTO_CROP_MIN_PAPER_VALUE", "160"))))
 AUTO_CROP_SIZE_LOCK = os.environ.get("DIGIPATH_AUTO_CROP_SIZE_LOCK", "1").strip().lower() not in (
     "0",
     "false",
@@ -168,12 +165,6 @@ CAMERA_RECOVER_AFTER_MISSES = max(3, int(os.environ.get("DIGIPATH_CAMERA_RECOVER
 CAMERA_REOPEN_AFTER_MISSES = max(
     CAMERA_RECOVER_AFTER_MISSES + 1,
     int(os.environ.get("DIGIPATH_CAMERA_REOPEN_AFTER_MISSES", "36")),
-)
-SUPPRESS_LIBJPEG_WARN = os.environ.get("DIGIPATH_SUPPRESS_LIBJPEG_WARN", "1").strip().lower() not in (
-    "0",
-    "false",
-    "no",
-    "off",
 )
 HEARTBEAT_SECS = int(os.environ.get("DIGIPATH_HEARTBEAT_INTERVAL_SECS", "5"))
 CAMERA_WARMUP_SECS = max(0.0, float(os.environ.get("DIGIPATH_CAMERA_WARMUP_SECS", "0.15")))
@@ -281,7 +272,21 @@ AI_VISION_MAX_EDGE = max(1024, int(os.environ.get("DIGIPATH_AI_VISION_MAX_EDGE",
 DEVTUNNEL_TOKEN = os.environ.get("DIGIPATH_DEVTUNNEL_TOKEN", "").strip()
 WS_AUTH_TIMEOUT_SECS = int(os.environ.get("DIGIPATH_WS_AUTH_TIMEOUT_SECS", "20"))
 
+
+def _tunnel_auth_value() -> str | None:
+    if not DEVTUNNEL_TOKEN:
+        return None
+    return (
+        DEVTUNNEL_TOKEN
+        if DEVTUNNEL_TOKEN.lower().startswith("tunnel ")
+        else f"tunnel {DEVTUNNEL_TOKEN}"
+    )
+
+
 DEVICE_HEADERS = {"x-device-key": DEVICE_API_KEY}
+if _tunnel_auth_value():
+    DEVICE_HEADERS["X-Tunnel-Authorization"] = _tunnel_auth_value()
+_SHADOW_LIFT_LUT = np.array([((v / 255.0) ** 0.72) * 255 for v in range(256)], dtype=np.uint8)
 stop_event = threading.Event()
 latest_bgr = None
 latest_preview_bgr = None
@@ -322,7 +327,7 @@ _stream_stats_last: dict = {}
 ws_connected = False
 ws_authenticated = False
 realtime_ws = None
-ws_outbound = queue.Queue(maxsize=1)
+_ws_send_lock = threading.Lock()
 _camera_frame_version = 0
 _ws_reconnect_delay = 1.0
 _auth_timer = None
@@ -361,8 +366,6 @@ _last_paper_shape = None
 _last_paper_output_size = None
 _auto_crop_misses = 0
 _auto_crop_hits = 0
-_auto_crop_last_log_at = 0.0
-_auto_crop_was_locked = False
 _adaptive_lock = threading.Lock()
 _adaptive_fps = WS_MAX_FPS
 _adaptive_jpeg_quality = PREVIEW_JPEG_QUALITY
@@ -416,12 +419,8 @@ def _preview_rotation_enabled() -> bool:
     return PREVIEW_ROTATE not in ("none", "0", "off", "false", "no", "native")
 
 
-def _rotation_is_portrait() -> bool:
-    return PREVIEW_ROTATE in ("cw", "clockwise", "90", "ccw", "counterclockwise", "counter-clockwise", "270")
-
-
 def _apply_preview_rotation(frame):
-    """Rotate raw camera frame to match physical mount — never mirrors text."""
+    """Resize-only preview — never auto-rotate (WYSIWYG with scan output)."""
     if frame is None:
         return None
     if not _preview_rotation_enabled():
@@ -430,8 +429,6 @@ def _apply_preview_rotation(frame):
         return cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
     if PREVIEW_ROTATE in ("ccw", "counterclockwise", "counter-clockwise", "270"):
         return cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
-    if PREVIEW_ROTATE in ("180", "flip"):
-        return cv2.rotate(frame, cv2.ROTATE_180)
     return frame
 
 
@@ -510,21 +507,23 @@ def should_try_picamera2() -> bool:
 
 
 def ws_url() -> str:
-    root = BACKEND_BASE_URL.replace("/api", "")
+    root = BACKEND_BASE_URL.removesuffix("/api")
     if root.startswith("https://"):
         return root.replace("https://", "wss://", 1) + "/ws/device"
     return root.replace("http://", "ws://", 1) + "/ws/device"
 
 
 def ws_connect_headers():
-    if not DEVTUNNEL_TOKEN:
+    token = _tunnel_auth_value()
+    if not token:
         return None
-    token = (
-        DEVTUNNEL_TOKEN
-        if DEVTUNNEL_TOKEN.lower().startswith("tunnel ")
-        else f"tunnel {DEVTUNNEL_TOKEN}"
-    )
     return [f"X-Tunnel-Authorization: {token}"]
+
+
+def _ws_send(ws, data, **kwargs) -> None:
+    """Serialize all writes to the TLS WebSocket across frame, heartbeat, auth, and light threads."""
+    with _ws_send_lock:
+        ws.send(data, **kwargs)
 
 
 def _clear_auth_timer():
@@ -567,7 +566,7 @@ def _start_auth_retry(ws):
             if ws_authenticated or not ws_connected:
                 return
             try:
-                ws.send(json.dumps({"type": "auth", "deviceId": DEVICE_ID, "apiKey": DEVICE_API_KEY}))
+                _ws_send(ws, json.dumps({"type": "auth", "deviceId": DEVICE_ID, "apiKey": DEVICE_API_KEY}))
             except Exception as err:
                 print(f"[PiWS] Auth resend failed: {err}")
                 return
@@ -644,8 +643,8 @@ def device_payload(event_type: str) -> dict:
             "mechanism": _safe_mechanism_status(),
             "piCodeVersion": PI_CODE_VERSION,
             "wsLastIssue": _ws_last_issue,
-            "cameraHw": _camera_hw_info,
-            "cameraXu": _safe_camera_xu_snapshot(),
+            "cameraHw": _camera_hw_info if event_type == "device_connected" else None,
+            "cameraXu": _safe_camera_xu_snapshot() if CAMERA_LIGHT_PROBE_SECS > 0 else None,
             "cameraLight": _camera_light_status(),
         },
     }
@@ -913,21 +912,33 @@ def _quad_from_contour(contour, image_area: float):
     if perimeter <= 0:
         return None
 
+    # A physical sheet is convex; taking its hull bridges small shadow/text dents on the edge.
+    hull = cv2.convexHull(contour)
+    hull_area = float(cv2.contourArea(hull))
+    hull_perimeter = cv2.arcLength(hull, True)
+    use_hull = hull_area > 0 and (hull_area / max(1.0, area)) <= 1.15 and (hull_area / image_area) <= AUTO_CROP_MAX_AREA
+
     polygon = None
     used_min_area_rect = False
-    for eps in (0.015, 0.02, 0.028, 0.04):
-        approx = cv2.approxPolyDP(contour, eps * perimeter, True)
-        if len(approx) == 4 and cv2.isContourConvex(approx):
-            polygon = approx.reshape(4, 2).astype(np.float32)
+    for shape, perim in ((contour, perimeter), *(([(hull, hull_perimeter)] if use_hull else []))):
+        if perim <= 0:
+            continue
+        for eps in (0.015, 0.02, 0.028, 0.04, 0.05):
+            approx = cv2.approxPolyDP(shape, eps * perim, True)
+            if len(approx) == 4 and cv2.isContourConvex(approx):
+                polygon = approx.reshape(4, 2).astype(np.float32)
+                break
+        if polygon is not None:
             break
     if polygon is None:
-        # Near-rectangle fallback — only for mid-sized blobs (not whole-room edges).
-        if area_ratio > 0.70:
+        # Allow full-height A4 sheets (72-86% of 16:9 frame) to use minAreaRect when a corner is slightly rounded.
+        if area_ratio > AUTO_CROP_MAX_AREA:
             return None
-        rect = cv2.minAreaRect(contour)
+        target_shape = hull if use_hull else contour
+        rect = cv2.minAreaRect(target_shape)
         box = cv2.boxPoints(rect).astype(np.float32)
         rect_area = max(1.0, float(abs(rect[1][0] * rect[1][1])))
-        if area / rect_area < 0.80:
+        if (hull_area if use_hull else area) / rect_area < 0.80:
             return None
         polygon = box
         used_min_area_rect = True
@@ -965,42 +976,62 @@ def _quad_from_contour(contour, image_area: float):
     }
 
 
-def _paper_brightness_score(gray_small, quad, hsv_small=None) -> float:
-    """Score white and colored paper interiors against the surrounding scanner bed."""
+def _paper_brightness_score(gray_small, quad, lab_small=None) -> float:
+    """Score document separation from the scanner tray (supports both white and full-color A4)."""
     mask = np.zeros(gray_small.shape, dtype=np.uint8)
     cv2.fillConvexPoly(mask, np.round(quad).astype(np.int32), 255)
-    inside = gray_small[mask > 0]
-    if inside.size < 80:
+    inside_mask = mask > 0
+    inside_count = int(np.count_nonzero(inside_mask))
+    if inside_count < 80:
         return 0.0
+    coverage = float(inside_count) / float(max(1, gray_small.size))
+    outside_mask = ~inside_mask
+    outside_count = int(gray_small.size - inside_count)
+    # Near-full-frame "paper" (room walls / scanner housing) — hard reject.
+    if coverage > AUTO_CROP_MAX_AREA or outside_count < max(80, int(gray_small.size * 0.06)):
+        return 0.0
+
+    if AUTO_CROP_ALLOW_COLOR and lab_small is not None:
+        lab_f = lab_small.astype(np.float32)
+        mean_in = np.mean(lab_f[inside_mask], axis=0)
+        mean_out = np.mean(lab_f[outside_mask], axis=0)
+        region_dist = float(np.linalg.norm(mean_in - mean_out))
+
+        # Also compare the sheet's outer rim (handles colored borders) against the tray right outside it.
+        edge_dist = region_dist
+        if hasattr(cv2, "dilate") and hasattr(cv2, "erode"):
+            ring_kernel = np.ones((17, 17), dtype=np.uint8)
+            outer_ring = (cv2.dilate(mask, ring_kernel) > 0) & outside_mask
+            inner_rim = inside_mask & (cv2.erode(mask, ring_kernel) == 0)
+            if int(np.count_nonzero(outer_ring)) >= 80 and int(np.count_nonzero(inner_rim)) >= 80:
+                edge_dist = float(
+                    np.linalg.norm(np.mean(lab_f[inner_rim], axis=0) - np.mean(lab_f[outer_ring], axis=0))
+                )
+        sep = max(region_dist, edge_dist)
+        if sep < AUTO_CROP_MIN_COLOR_DIST:
+            return 0.0
+        return min(255.0, max(1.0, sep * 2.2))
+
+    inside = gray_small[inside_mask]
+    outside = gray_small[outside_mask]
     mean_in = float(np.mean(inside))
-    outside = gray_small[mask == 0]
-    coverage = float(inside.size) / float(max(1, gray_small.size))
-    # Near-full-frame "paper" (room walls) — hard reject.
-    if coverage > AUTO_CROP_MAX_AREA or outside.size < max(80, int(gray_small.size * 0.06)):
-        return 0.0
     mean_out = float(np.mean(outside))
     contrast = mean_in - mean_out
-    sat_contrast = 0.0
-    if AUTO_CROP_COLORED and hsv_small is not None:
-        sat_in = float(np.mean(hsv_small[mask > 0, 1]))
-        sat_out = float(np.mean(hsv_small[mask == 0, 1]))
-        sat_contrast = sat_in - sat_out
-    # Reject dark non-paper unless it has distinct color separation from the neutral bed.
-    if contrast < -8.0 and sat_contrast < 18.0:
+    if contrast < -8.0:
         return 0.0
-    if AUTO_CROP_REQUIRE_BRIGHT and mean_in < AUTO_CROP_MIN_BRIGHTNESS and contrast < AUTO_CROP_MIN_CONTRAST and sat_contrast < 18.0:
+    if AUTO_CROP_REQUIRE_BRIGHT and mean_in < AUTO_CROP_MIN_BRIGHTNESS and contrast < AUTO_CROP_MIN_CONTRAST:
         return 0.0
-    score = mean_in + max(0.0, contrast) * 1.4 + max(0.0, sat_contrast) * 1.1
-    if mean_in < AUTO_CROP_MIN_BRIGHTNESS and sat_contrast < 18.0:
+    score = mean_in + max(0.0, contrast) * 1.4
+    if mean_in < AUTO_CROP_MIN_BRIGHTNESS:
         score *= 0.72
-    if contrast < AUTO_CROP_MIN_CONTRAST and sat_contrast < 18.0:
+    if contrast < AUTO_CROP_MIN_CONTRAST:
         score *= 0.78
     return max(1.0, score)
 
 
 def _paper_color_ok(hsv_small, quad) -> bool:
-    """Accept white paper (low saturation, bright) and uniform colored paper contrasting with the bed."""
-    if hsv_small is None:
+    """In full-color mode, Lab separation gates tray vs page; HSV white gate is legacy opt-in."""
+    if AUTO_CROP_ALLOW_COLOR or hsv_small is None:
         return True
     mask = np.zeros(hsv_small.shape[:2], dtype=np.uint8)
     cv2.fillConvexPoly(mask, np.round(quad).astype(np.int32), 255)
@@ -1009,16 +1040,46 @@ def _paper_color_ok(hsv_small, quad) -> bool:
         return False
     mean_sat = float(np.mean(inside[:, 1]))
     mean_val = float(np.mean(inside[:, 2]))
-    if mean_sat <= AUTO_CROP_MAX_SATURATION and mean_val >= AUTO_CROP_MIN_PAPER_VALUE:
-        return True
-    if not AUTO_CROP_COLORED:
-        return False
-    outside = hsv_small[mask == 0]
-    if outside.size < 80 or mean_val < 75.0 or mean_sat < 28.0:
-        return False
-    mean_sat_out = float(np.mean(outside[:, 1]))
-    std_sat = float(np.std(inside[:, 1]))
-    return (mean_sat - mean_sat_out) >= 18.0 and std_sat <= 65.0
+    return mean_sat <= AUTO_CROP_MAX_SATURATION and mean_val >= AUTO_CROP_MIN_PAPER_VALUE
+
+
+def _quad_enclosed_by(inner_quad, outer_quad, tolerance: float = 4.0) -> bool:
+    """True when all 4 corners of inner_quad lie inside (or on) convex outer_quad."""
+    inner = np.asarray(inner_quad, dtype=np.float32).reshape(4, 2)
+    outer = np.asarray(outer_quad, dtype=np.float32).reshape(4, 2)
+    for i in range(4):
+        v0 = outer[i]
+        v1 = outer[(i + 1) % 4]
+        edge = v1 - v0
+        edge_len = float(np.hypot(edge[0], edge[1]))
+        if edge_len <= 1e-3:
+            return False
+        # Signed distance inward for clockwise TL->TR->BR->BL ordering in image coordinates.
+        cross = edge[0] * (inner[:, 1] - v0[1]) - edge[1] * (inner[:, 0] - v0[0])
+        if np.any(cross < -tolerance * edge_len):
+            return False
+    return True
+
+
+def _document_region_mask(gray, lab_small=None):
+    """Build a solid document silhouette for white, full-color, and colored-border sheets.
+
+    Combines Otsu brightness (white/bright sheets separated from walls by the dark tray gap)
+    with Lab chroma (colored borders & full-color sheets, even dark ones, against neutral tray/walls).
+    """
+    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    _, bright = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    mask = bright
+    if AUTO_CROP_ALLOW_COLOR and lab_small is not None:
+        ab = lab_small[:, :, 1:3].astype(np.float32) - 128.0
+        chroma = np.sqrt(ab[:, :, 0] ** 2 + ab[:, :, 1] ** 2)
+        chroma_mask = (chroma >= 16.0).astype(np.uint8) * 255
+        mask = cv2.bitwise_or(mask, chroma_mask)
+    kernel = np.ones((5, 5), dtype=np.uint8)
+    # Open first so thin glare lines never bridge across the dark tray gap into the box walls.
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel, iterations=1)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
+    return mask
 
 
 def _paper_center_score(quad, width: int, height: int) -> float:
@@ -1028,34 +1089,30 @@ def _paper_center_score(quad, width: int, height: int) -> float:
     return max(0.0, 1.0 - (dx + dy) * 1.6)
 
 
-def _collect_edge_maps(gray, hsv=None):
-    """Fewer maps = much lower CPU on Pi; add one saturation edge map for colored paper."""
+def _collect_edge_maps(gray, small_bgr=None, lab_small=None):
+    """Return (binary_map, contour_mode) pairs; color-aware and works when page touches frame top."""
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
     kernel = np.ones((5, 5), dtype=np.uint8)
-    maps = []
+    maps = [
+        # Solid silhouette finds full-height sheets (even touching y=0) with white OR colored borders.
+        (_document_region_mask(gray, lab_small), cv2.RETR_EXTERNAL),
+    ]
+    if AUTO_CROP_ALLOW_COLOR and small_bgr is not None:
+        blurred_bgr = cv2.GaussianBlur(small_bgr, (5, 5), 0)
+        b_ch, g_ch, r_ch = cv2.split(blurred_bgr)
+        color_edges = cv2.bitwise_or(cv2.Canny(b_ch, 35, 120), cv2.Canny(g_ch, 35, 120))
+        color_edges = cv2.bitwise_or(color_edges, cv2.Canny(r_ch, 35, 120))
+        color_edges = cv2.morphologyEx(color_edges, cv2.MORPH_CLOSE, kernel, iterations=2)
+        maps.append((color_edges, cv2.RETR_EXTERNAL))
     for low, high in ((30, 110), (45, 150)):
         edges = cv2.Canny(blurred, low, high)
         edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel, iterations=2)
-        maps.append(edges)
-    # Bright-paper mask helps when desk is dark
-    adaptive = cv2.adaptiveThreshold(
-        blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, -6
-    )
-    _, otsu = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    bright = cv2.bitwise_or(adaptive, otsu)
-    bright = cv2.morphologyEx(bright, cv2.MORPH_CLOSE, kernel, iterations=2)
-    bright = cv2.morphologyEx(bright, cv2.MORPH_OPEN, kernel, iterations=1)
-    maps.append(bright)
-    if AUTO_CROP_COLORED and hsv is not None:
-        sat_blur = cv2.GaussianBlur(hsv[:, :, 1], (5, 5), 0)
-        sat_edges = cv2.Canny(sat_blur, 30, 100)
-        sat_edges = cv2.morphologyEx(sat_edges, cv2.MORPH_CLOSE, kernel, iterations=2)
-        maps.append(sat_edges)
+        maps.append((edges, cv2.RETR_LIST))
     return maps
 
 
-def _detect_paper_quad_simple(gray, image_area: float, scale: float, hsv=None):
-    """Reliable fallback — largest convex 4-gon that still looks like paper."""
+def _detect_paper_quad_simple(gray, image_area: float, scale: float, hsv=None, lab=None):
+    """Reliable fallback — largest convex 4-gon that separates from the scanner tray."""
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
     edges = cv2.Canny(blurred, 45, 150)
     edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((5, 5), dtype=np.uint8), iterations=2)
@@ -1086,7 +1143,7 @@ def _detect_paper_quad_simple(gray, image_area: float, scale: float, hsv=None):
             )
             if not aspect_ok:
                 continue
-            if _paper_brightness_score(gray, ordered, hsv) <= 0:
+            if _paper_brightness_score(gray, ordered, lab_small=lab) <= 0:
                 continue
             if not _paper_color_ok(hsv, ordered):
                 continue
@@ -1097,6 +1154,22 @@ def _detect_paper_quad_simple(gray, image_area: float, scale: float, hsv=None):
     if best is None:
         return None
     return _order_paper_points(best / scale)
+
+
+def _pick_outer_document_quad(candidates: list[tuple[float, float, object]]):
+    """Select the highest-scoring quad, preferring an enclosing outer sheet over an inner border."""
+    if not candidates:
+        return None
+    candidates_sorted = sorted(candidates, key=lambda item: item[0], reverse=True)
+    best_score, best_area, best_quad = candidates_sorted[0]
+    if best_score < AUTO_CROP_MIN_SCORE:
+        return None
+    # If another valid candidate fully encloses best_quad, best_quad is an inner printed border.
+    for score, area, quad in sorted(candidates, key=lambda item: item[1], reverse=True):
+        if score >= AUTO_CROP_MIN_SCORE and area > best_area * 1.05 and _quad_enclosed_by(best_quad, quad):
+            best_score, best_area, best_quad = score, area, quad
+            break
+    return best_quad
 
 
 def _is_plausible_paper_quad(quad, frame_shape) -> bool:
@@ -1129,16 +1202,16 @@ def _detect_paper_quad(frame):
     scale = min(1.0, 960.0 / max(height, width))
     small = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else frame
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB) if AUTO_CROP_ALLOW_COLOR else None
+    hsv = None if AUTO_CROP_ALLOW_COLOR else cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
     image_area = float(small.shape[0] * small.shape[1])
     sh, sw = gray.shape[:2]
 
-    best = None
-    best_score = -1.0
+    candidates: list[tuple[float, float, object]] = []
     seen = set()
 
-    for edge_map in _collect_edge_maps(gray, hsv):
-        contours, _ = cv2.findContours(edge_map, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    for edge_map, mode in _collect_edge_maps(gray, small_bgr=small, lab_small=lab):
+        contours, _ = cv2.findContours(edge_map, mode, cv2.CHAIN_APPROX_SIMPLE)
         contours = sorted(contours, key=cv2.contourArea, reverse=True)[:40]
         for contour in contours:
             candidate = _quad_from_contour(contour, image_area)
@@ -1148,31 +1221,31 @@ def _detect_paper_quad(frame):
             if key in seen:
                 continue
             seen.add(key)
-            brightness = _paper_brightness_score(gray, candidate["quad"], hsv)
+            brightness = _paper_brightness_score(gray, candidate["quad"], lab_small=lab)
             if brightness <= 0:
                 continue
             if not _paper_color_ok(hsv, candidate["quad"]):
                 continue
             center = _paper_center_score(candidate["quad"], sw, sh)
-            aspect_bonus = 1.0 - min(abs(candidate["aspect"] - 0.77), abs(candidate["aspect"] - 1.29)) * 0.35
+            # Favor A4 (0.707 / 1.414) and US Letter (0.77 / 1.29).
+            aspect_delta = min(abs(candidate["aspect"] - t) for t in (0.707, 0.77, 1.29, 1.414))
+            aspect_bonus = 1.0 - aspect_delta * 0.35
             score = (
-                candidate["area_ratio"] * 3.2
+                candidate["area_ratio"] * 4.0
                 + candidate["rectangularity"] * 2.4
-                + (brightness / 255.0) * 2.0
+                + (brightness / 255.0) * 1.8
                 + center * 1.3
                 + max(0.0, aspect_bonus)
             )
-            if score > best_score:
-                best_score = score
-                best = candidate["quad"]
+            candidates.append((score, candidate["area"], candidate["quad"]))
 
-    if best is None or best_score < AUTO_CROP_MIN_SCORE:
-        simple = _detect_paper_quad_simple(gray, image_area, scale, hsv)
+    best = _pick_outer_document_quad(candidates)
+    if best is None:
+        simple = _detect_paper_quad_simple(gray, image_area, scale, hsv=hsv, lab=lab)
         if simple is None or not _is_plausible_paper_quad(simple, frame.shape):
             return None
-        # Re-check brightness on full-res-ish gray for the simple path too
         simple_small = (simple * scale).astype(np.float32) if scale < 1 else simple
-        if _paper_brightness_score(gray, simple_small, hsv) <= 0:
+        if _paper_brightness_score(gray, simple_small, lab_small=lab) <= 0:
             return None
         return _refine_paper_corners(frame, simple)
 
@@ -1184,19 +1257,25 @@ def _detect_paper_quad(frame):
 
 
 def _refine_paper_corners(frame, quad):
-    """Snap corners to true edges (sub-pixel) for exact crop borders."""
+    """Snap corners to true outer edges (clamped so corners never jump onto an inner border)."""
     if quad is None or not AUTO_CROP_REFINE:
         return quad
     try:
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         gray = cv2.GaussianBlur(gray, (3, 3), 0)
-        corners = np.asarray(quad, dtype=np.float32).reshape(-1, 1, 2)
-        win = max(5, min(21, int(min(frame.shape[0], frame.shape[1]) * 0.02) | 1))
+        base = np.asarray(quad, dtype=np.float32).reshape(4, 2)
+        corners = base.reshape(-1, 1, 2).copy()
+        win = max(5, min(11, int(min(frame.shape[0], frame.shape[1]) * 0.012) | 1))
         criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 40, 0.001)
         refined = cv2.cornerSubPix(gray, corners, (win, win), (-1, -1), criteria)
         refined = refined.reshape(4, 2).astype(np.float32)
         refined[:, 0] = np.clip(refined[:, 0], 0, frame.shape[1] - 1)
         refined[:, 1] = np.clip(refined[:, 1], 0, frame.shape[0] - 1)
+        # Keep any corner that tried to jump inward across a printed border.
+        max_shift = max(8.0, min(frame.shape[0], frame.shape[1]) * 0.012)
+        for i in range(4):
+            if float(np.linalg.norm(refined[i] - base[i])) > max_shift:
+                refined[i] = base[i]
         return _order_paper_points(refined)
     except Exception:
         return _order_paper_points(quad)
@@ -1253,7 +1332,7 @@ def _warp_paper_quad(frame, points, output_size=None):
 def _crop_paper(frame, *, exact: bool = False):
     """Live crop (smooth) or exact crop (scan)."""
     global _auto_crop_frame_count, _last_paper_quad, _last_paper_shape, _last_paper_output_size, _auto_crop_misses
-    global _auto_crop_last_log_at, _auto_crop_was_locked, _auto_crop_hits
+    global _auto_crop_hits
     if frame is None or getattr(frame, "size", 0) == 0:
         return frame
     shape = frame.shape[:2]
@@ -1280,12 +1359,10 @@ def _crop_paper(frame, *, exact: bool = False):
         if not has_doc:
             _auto_crop_misses += 1
             _auto_crop_hits = 0
-            # Unlock immediately — never keep a stale zoomed crop when paper is gone.
-            if _last_paper_quad is not None:
+            if _last_paper_quad is not None and _auto_crop_misses >= AUTO_CROP_MAX_MISSES:
                 print("[PiWS] Auto-crop UNLOCKED (no document) — full preview")
                 _last_paper_quad = None
                 _last_paper_output_size = None
-                _auto_crop_was_locked = False
         elif _last_paper_quad is None:
             _auto_crop_hits += 1
             _auto_crop_misses = 0
@@ -1294,7 +1371,6 @@ def _crop_paper(frame, *, exact: bool = False):
                 _last_paper_quad = detected_quad
                 w, h = _quad_dims(detected_quad)
                 print(f"[PiWS] Auto-crop LOCKED ({w}x{h})")
-                _auto_crop_was_locked = True
         else:
             jump = float(np.mean(np.linalg.norm(detected_quad - _last_paper_quad, axis=1)))
             diag = float(np.hypot(shape[1], shape[0]))
@@ -1305,7 +1381,6 @@ def _crop_paper(frame, *, exact: bool = False):
                 print("[PiWS] Auto-crop UNLOCKED (unstable) — full preview")
                 _last_paper_quad = None
                 _last_paper_output_size = None
-                _auto_crop_was_locked = False
             else:
                 alpha = AUTO_CROP_SMOOTHING
                 if jump < diag * 0.01:
@@ -1323,7 +1398,6 @@ def _crop_paper(frame, *, exact: bool = False):
         print("[PiWS] Auto-crop UNLOCKED (implausible) — full preview")
         _last_paper_quad = None
         _last_paper_output_size = None
-        _auto_crop_was_locked = False
         _auto_crop_hits = 0
 
     # No document → original camera frame (later resized to PREVIEW_WIDTH x PREVIEW_HEIGHT)
@@ -1349,15 +1423,10 @@ def _crop_paper(frame, *, exact: bool = False):
         target_width = _even_dim((1.0 - size_alpha) * prev_w + size_alpha * detected_width)
         target_height = _even_dim((1.0 - size_alpha) * prev_h + size_alpha * detected_height)
     _last_paper_output_size = (target_width, target_height)
-    max_preview_w, max_preview_h = (
-        (min(PREVIEW_WIDTH, PREVIEW_HEIGHT), max(PREVIEW_WIDTH, PREVIEW_HEIGHT))
-        if target_height > target_width
-        else (max(PREVIEW_WIDTH, PREVIEW_HEIGHT), min(PREVIEW_WIDTH, PREVIEW_HEIGHT))
-    )
     preview_scale = min(
         1.0,
-        max_preview_w / target_width,
-        max_preview_h / target_height,
+        PREVIEW_WIDTH / target_width,
+        PREVIEW_HEIGHT / target_height,
     )
     preview_size = (
         _even_dim(round(target_width * preview_scale)),
@@ -1374,9 +1443,7 @@ def _lift_preview_shadows(frame):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         if float(np.mean(gray)) >= PREVIEW_SHADOW_MEAN_LIMIT:
             return frame
-        gamma = 0.72
-        lut = np.array([((value / 255.0) ** gamma) * 255 for value in range(256)], dtype=np.uint8)
-        return cv2.LUT(frame, lut)
+        return cv2.LUT(frame, _SHADOW_LIFT_LUT)
     except Exception:
         return frame
 
@@ -1397,20 +1464,15 @@ def _draw_paper_overlay(frame, quad):
 
 
 def _fit_to_preview(frame, *, letterbox: bool = False):
-    """Resize preview to PREVIEW_WIDTH x PREVIEW_HEIGHT while preserving portrait/landscape orientation."""
+    """Always emit PREVIEW_WIDTH x PREVIEW_HEIGHT. Default fills the canvas (no black bars)."""
     if frame is None or getattr(frame, "size", 0) == 0:
         return frame
     height, width = frame.shape[:2]
-    target_w, target_h = (
-        (min(PREVIEW_WIDTH, PREVIEW_HEIGHT), max(PREVIEW_WIDTH, PREVIEW_HEIGHT))
-        if height > width
-        else (max(PREVIEW_WIDTH, PREVIEW_HEIGHT), min(PREVIEW_WIDTH, PREVIEW_HEIGHT))
-    )
-    if width == target_w and height == target_h:
+    if width == PREVIEW_WIDTH and height == PREVIEW_HEIGHT:
         return frame
     # letterbox kept only for rare callers — live crop/full preview always fill.
     if letterbox:
-        scale = min(float(target_w) / float(max(1, width)), float(target_h) / float(max(1, height)))
+        scale = min(float(PREVIEW_WIDTH) / float(max(1, width)), float(PREVIEW_HEIGHT) / float(max(1, height)))
         new_w = _even_dim(max(2, int(width * scale)))
         new_h = _even_dim(max(2, int(height * scale)))
         resized = cv2.resize(
@@ -1418,15 +1480,15 @@ def _fit_to_preview(frame, *, letterbox: bool = False):
             (new_w, new_h),
             interpolation=cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR,
         )
-        canvas = np.zeros((target_h, target_w, 3), dtype=frame.dtype)
-        x0 = max(0, (target_w - new_w) // 2)
-        y0 = max(0, (target_h - new_h) // 2)
+        canvas = np.zeros((PREVIEW_HEIGHT, PREVIEW_WIDTH, 3), dtype=frame.dtype)
+        x0 = max(0, (PREVIEW_WIDTH - new_w) // 2)
+        y0 = max(0, (PREVIEW_HEIGHT - new_h) // 2)
         canvas[y0 : y0 + new_h, x0 : x0 + new_w] = resized
         return canvas
-    downscale = width > target_w or height > target_h
+    downscale = width > PREVIEW_WIDTH or height > PREVIEW_HEIGHT
     return cv2.resize(
         frame,
-        (target_w, target_h),
+        (PREVIEW_WIDTH, PREVIEW_HEIGHT),
         interpolation=cv2.INTER_AREA if downscale else cv2.INTER_LINEAR,
     )
 
@@ -1436,15 +1498,9 @@ def _prepare_preview_frame(frame):
     if frame is None:
         return frame
     rotated = _apply_preview_rotation(frame)
-    if AUTO_CROP_LIVE_MODE == "crop":
+    if AUTO_CROP_LIVE_MODE in ("crop", "both"):
         cropped = _crop_paper(rotated, exact=False)
         if _last_paper_quad is not None and cropped is not None and cropped is not rotated:
-            return _lift_preview_shadows(cropped)  # already PREVIEW_WxH, edge-to-edge
-        return _fit_to_preview(_lift_preview_shadows(rotated), letterbox=False)
-    if AUTO_CROP_LIVE_MODE == "both":
-        cropped = _crop_paper(rotated, exact=False)
-        if _last_paper_quad is not None and cropped is not None and cropped is not rotated:
-            # No green border / no black pad — just the filled crop.
             return _lift_preview_shadows(cropped)
         return _fit_to_preview(_lift_preview_shadows(rotated), letterbox=False)
 
@@ -1481,30 +1537,11 @@ def _cap_prop(name: str):
     return getattr(cv2, name, None)
 
 
-@contextmanager
-def _suppress_libjpeg_stderr():
-    """USB webcams in MJPEG mode can emit harmless libjpeg stderr on partial frames."""
-    if not SUPPRESS_LIBJPEG_WARN:
-        yield
-        return
-    saved_fd = None
-    try:
-        saved_fd = os.dup(2)
-        with open(os.devnull, "w") as devnull:
-            os.dup2(devnull.fileno(), 2)
-            yield
-    finally:
-        if saved_fd is not None:
-            os.dup2(saved_fd, 2)
-            os.close(saved_fd)
-
-
 def _camera_read(cap, retries: int | None = None):
     attempts = CAMERA_READ_RETRIES if retries is None else max(1, retries)
     last_frame = None
     for attempt in range(attempts):
-        with _suppress_libjpeg_stderr():
-            ok, frame = cap.read()
+        ok, frame = cap.read()
         if ok and frame is not None and getattr(frame, "size", 0):
             return True, frame
         last_frame = frame
@@ -1697,7 +1734,7 @@ def _ensure_camera_hw_info():
 # camera's report: 00/01 power [ff, on], 04/05 level [mode, 0-100], 06/07 scene [00, n].
 # Which host command works is confirmed against those reports at runtime, then remembered.
 CAMERA_LIGHT_HID_REPORT_LEN = 32
-CAMERA_LIGHT_PROBE_SECS = float(os.environ.get("DIGIPATH_CAMERA_LIGHT_PROBE_SECS", "1") or 0)
+CAMERA_LIGHT_PROBE_SECS = float(os.environ.get("DIGIPATH_CAMERA_LIGHT_PROBE_SECS", "0") or 0)
 CAMERA_LIGHT_PUSH_SECS = 0.15
 CAMERA_LIGHT_HID_GROUP = (0x02, 0x02)
 CAMERA_LIGHT_HID_FILE = os.path.expanduser(
@@ -1730,7 +1767,6 @@ CAMERA_LIGHT_HID_QUERIES = {
 }
 # Scenes from the camera's own colour button (op 07) and the mode each one reports (op 05).
 CAMERA_LIGHT_SCENE_MODES = {0: 0, 1: 1, 2: 2, 5: 3}
-CAMERA_LIGHT_DIMMABLE_SCENE = 0
 CAMERA_LIGHT_BRIGHTNESS_STEP = 20
 # Dashboard training names -> HID action. Each one is recorded and tested on its own.
 CAMERA_LIGHT_TRAIN_ACTIONS = {"on": "on", "off": "off", "up": "up", "down": "down", "color": "scene"}
@@ -1744,6 +1780,7 @@ for _action, _env in (("on", "ON"), ("off", "OFF"), ("level", "LEVEL")):
 _camera_light_state: dict = {"on": None, "brightness": None, "lastError": "", "at": ""}
 _camera_light_probe: dict = {"xuChanges": [], "hidInput": [], "hidError": ""}
 _camera_light_lock = threading.Lock()
+_camera_light_state_lock = threading.Lock()
 _camera_light_hid_seq = 0
 _camera_light_hid_events: list = []
 _camera_light_hid_mode = 0
@@ -1812,36 +1849,38 @@ def _append_capped(items: list, entry, cap: int) -> None:
 
 def _on_camera_hid_report(data: bytes) -> None:
     global _camera_light_hid_seq, _camera_light_hid_mode
-    _camera_light_hid_seq += 1
-    if len(data) < 9 or data[0] != 0x09 or (data[1], data[2]) != CAMERA_LIGHT_HID_GROUP:
-        return
-    op, size = data[3], data[7]
-    payload = data[8:8 + size]
-    _append_capped(_camera_light_hid_events, {"seq": _camera_light_hid_seq, "op": op, "data": payload}, 50)
-    # Only [ff, state, ...] is the power report; the camera follows it with an unrelated [03, 01, 01, 01].
-    if op == 0x01 and len(payload) >= 2 and payload[0] == 0xFF:
-        _camera_light_state["on"] = payload[1] == 0x01
-        _camera_light_state["offByLevel"] = False
-    elif op == 0x05 and len(payload) >= 2:
-        _camera_light_hid_mode = payload[0]
-        _camera_light_state["mode"] = payload[0]
-        if payload[1] <= 100:
-            _camera_light_state["brightness"] = payload[1]
-        # Level 0 is the knob's dark end; raising it lights again. A power-off (op 01) is not undone here
-        # because the camera also sends level reports while powered off.
-        if payload[1] == 0:
-            _camera_light_state["on"] = False
-            _camera_light_state["offByLevel"] = True
-        elif payload[1] <= 100 and _camera_light_state.get("offByLevel"):
-            _camera_light_state["on"] = True
+    with _camera_light_state_lock:
+        _camera_light_hid_seq += 1
+        if len(data) < 9 or data[0] != 0x09 or (data[1], data[2]) != CAMERA_LIGHT_HID_GROUP:
+            return
+        op, size = data[3], data[7]
+        payload = data[8:8 + size]
+        _append_capped(_camera_light_hid_events, {"seq": _camera_light_hid_seq, "op": op, "data": payload}, 50)
+        # Only [ff, state, ...] is the power report; the camera follows it with an unrelated [03, 01, 01, 01].
+        if op == 0x01 and len(payload) >= 2 and payload[0] == 0xFF:
+            _camera_light_state["on"] = payload[1] == 0x01
             _camera_light_state["offByLevel"] = False
+        elif op == 0x05 and len(payload) >= 2:
+            _camera_light_hid_mode = payload[0]
+            _camera_light_state["mode"] = payload[0]
+            if payload[1] <= 100:
+                _camera_light_state["brightness"] = payload[1]
+            # Level 0 is the knob's dark end; raising it lights again. A power-off (op 01) is not undone here
+            # because the camera also sends level reports while powered off.
+            if payload[1] == 0:
+                _camera_light_state["on"] = False
+                _camera_light_state["offByLevel"] = True
+            elif payload[1] <= 100 and _camera_light_state.get("offByLevel"):
+                _camera_light_state["on"] = True
+                _camera_light_state["offByLevel"] = False
 
 
 def _wait_camera_hid_events(after_seq: int, timeout: float, confirm) -> tuple[bool, list]:
     deadline = time.monotonic() + timeout
     seen: list = []
     while time.monotonic() < deadline:
-        seen = [e for e in _camera_light_hid_events if e["seq"] > after_seq]
+        with _camera_light_state_lock:
+            seen = [e for e in _camera_light_hid_events if e["seq"] > after_seq]
         if any(confirm(e) for e in seen):
             return True, seen
         time.sleep(0.1)
@@ -2013,13 +2052,15 @@ def set_camera_light(
 
 def _camera_report_events(after_seq: int) -> list:
     # Odd ops are the camera's own reports; even ops are ACKs of commands the Pi sent.
-    return [e for e in _camera_light_hid_events if e["seq"] > after_seq and e["op"] % 2 == 1]
+    with _camera_light_state_lock:
+        return [e for e in _camera_light_hid_events if e["seq"] > after_seq and e["op"] % 2 == 1]
 
 
 def _set_camera_light_training(name: str, entry: dict) -> None:
-    training = dict(_camera_light_state.get("training") or {})
-    training[name] = {**(training.get(name) or {}), **entry}
-    _camera_light_state["training"] = training
+    with _camera_light_state_lock:
+        training = dict(_camera_light_state.get("training") or {})
+        training[name] = {**(training.get(name) or {}), **entry}
+        _camera_light_state["training"] = training
 
 
 def record_camera_light_action(name: str) -> list[str]:
@@ -2083,7 +2124,8 @@ def test_camera_light_action(name: str, value: int | None = None) -> str | None:
 
 
 def _camera_light_live_state() -> dict:
-    return {key: _camera_light_state.get(key) for key in ("on", "brightness", "mode", "lastError", "at")}
+    with _camera_light_state_lock:
+        return {key: _camera_light_state.get(key) for key in ("on", "brightness", "mode", "lastError", "at")}
 
 
 def push_camera_light_state(command: dict | None = None) -> bool:
@@ -2095,7 +2137,7 @@ def push_camera_light_state(command: dict | None = None) -> bool:
     if command:
         message["command"] = command
     try:
-        ws.send(json.dumps(message))
+        _ws_send(ws, json.dumps(message))
         return True
     except Exception as err:
         print(f"[PiWS] Camera light WS push failed: {err}")
@@ -2120,10 +2162,12 @@ def camera_light_probe_worker():
                 old = prev.get(sel)
                 if old is not None and cur != old:
                     change = {"at": snap.get("at"), "sel": int(sel), "from": old, "to": cur}
-                    _append_capped(_camera_light_probe["xuChanges"], change, 30)
+                    with _camera_light_state_lock:
+                        _append_capped(_camera_light_probe["xuChanges"], change, 30)
                 prev[sel] = cur
         except Exception as err:
-            _camera_light_probe["xuError"] = str(err)[:200]
+            with _camera_light_state_lock:
+                _camera_light_probe["xuError"] = str(err)[:200]
 
 
 def camera_light_hid_reader():
@@ -2138,9 +2182,11 @@ def camera_light_hid_reader():
                 if not path:
                     raise OSError("no EMEET hidraw node")
                 hid_fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-                _camera_light_probe["hidError"] = ""
+                with _camera_light_state_lock:
+                    _camera_light_probe["hidError"] = ""
             except OSError as err:
-                _camera_light_probe["hidError"] = str(err)[:200]
+                with _camera_light_state_lock:
+                    _camera_light_probe["hidError"] = str(err)[:200]
                 stop_event.wait(10)
                 continue
         try:
@@ -2154,13 +2200,15 @@ def camera_light_hid_reader():
                     break
                 _on_camera_hid_report(data)
                 report_hex = data.rstrip(b"\x00").hex()
-                recent = _camera_light_probe["hidInput"]
-                if recent and recent[-1]["hex"] == report_hex:
-                    recent[-1]["n"] = recent[-1].get("n", 1) + 1
-                else:
-                    _append_capped(recent, {"at": datetime.now().strftime("%H:%M:%S"), "hex": report_hex}, 40)
+                with _camera_light_state_lock:
+                    recent = _camera_light_probe["hidInput"]
+                    if recent and recent[-1]["hex"] == report_hex:
+                        recent[-1]["n"] = recent[-1].get("n", 1) + 1
+                    else:
+                        _append_capped(recent, {"at": datetime.now().strftime("%H:%M:%S"), "hex": report_hex}, 40)
         except OSError as err:
-            _camera_light_probe["hidError"] = str(err)[:200]
+            with _camera_light_state_lock:
+                _camera_light_probe["hidError"] = str(err)[:200]
             try:
                 os.close(hid_fd)
             except OSError:
@@ -2179,19 +2227,20 @@ def camera_light_hid_reader():
 
 
 def _camera_light_status() -> dict:
-    return {
-        **_camera_light_state,
-        "mapped": bool(_find_camera_hidraw()),
-        "method": "hid",
-        "confirmed": _camera_light_hid_confirmed,
-        "signatures": _camera_light_hid_signatures,
-        "hidMode": _camera_light_hid_mode,
-        "probe": {
-            "xuChanges": _camera_light_probe["xuChanges"][-15:],
-            "hidInput": _camera_light_probe["hidInput"][-30:],
-            "hidError": _camera_light_probe.get("hidError", ""),
-        },
-    }
+    with _camera_light_state_lock:
+        return {
+            **dict(_camera_light_state),
+            "mapped": bool(_find_camera_hidraw()),
+            "method": "hid",
+            "confirmed": dict(_camera_light_hid_confirmed),
+            "signatures": dict(_camera_light_hid_signatures),
+            "hidMode": _camera_light_hid_mode,
+            "probe": {
+                "xuChanges": list(_camera_light_probe["xuChanges"][-15:]),
+                "hidInput": list(_camera_light_probe["hidInput"][-30:]),
+                "hidError": _camera_light_probe.get("hidError", ""),
+            },
+        }
 
 
 def _run_camera_light_command(cmd_id: str, payload: dict | None = None):
@@ -2553,19 +2602,31 @@ def _frame_sharpness_score(frame) -> float:
 
 
 def _frame_looks_corrupt(frame) -> bool:
-    """Detect torn MJPEG frames (horizontal seam).
+    """Detect torn/truncated MJPEG frames (full-width seam with flat grey fill below).
 
-    No left-vs-right half comparison: a page on a dark desk always differs between halves.
+    A clean white page on a dark tray has a sharp horizontal edge across the center,
+    so never flag normal page edges that have desk margins or textured rows below.
     """
     try:
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32)
         height, width = gray.shape
         if height < 40 or width < 40:
             return True
-        row_jump = np.mean(np.abs(gray[1:, :] - gray[:-1, :]), axis=1)
-        median_jump = float(np.median(row_jump))
-        peak_jump = float(np.max(row_jump))
-        return peak_jump > max(30.0, median_jump * 5.5)
+        margin = max(8, width // 10)
+        row_diff = np.abs(gray[1:, :] - gray[:-1, :])
+        left_jump = np.mean(row_diff[:, :margin], axis=1)
+        mid_jump = np.mean(row_diff[:, margin:-margin], axis=1)
+        right_jump = np.mean(row_diff[:, -margin:], axis=1)
+        # A genuine MJPEG tear spans edge-to-edge (left margin + center + right margin together).
+        seam_rows = np.where((left_jump > 35.0) & (mid_jump > 35.0) & (right_jump > 35.0))[0]
+        if seam_rows.size == 0:
+            return False
+        # Confirm the region below a seam has the flat uniform band typical of truncated MJPEG.
+        for idx in seam_rows:
+            below = gray[idx + 1 : min(height, idx + 17), :]
+            if below.size and float(np.std(below)) < 3.0:
+                return True
+        return False
     except Exception:
         return False
 
@@ -2585,20 +2646,25 @@ def read_sharpest_frame(cap, attempts: int | None = None, *, reject_corrupt: boo
     count = attempts if attempts is not None else SCAN_BURST_FRAMES
     best = None
     best_score = -1.0
+    fallback = None
+    fallback_score = -1.0
     for _ in range(max(1, count)):
         ok, frame = _camera_read(cap)
         if not ok or frame is None or not getattr(frame, "size", 0):
             time.sleep(0.04)
             continue
+        score = _frame_sharpness_score(frame)
         if reject_corrupt and _frame_looks_corrupt(frame):
+            if score > fallback_score:
+                fallback_score = score
+                fallback = frame
             time.sleep(0.04)
             continue
-        score = _frame_sharpness_score(frame)
         if score > best_score:
             best_score = score
             best = frame
         time.sleep(0.05)
-    return best
+    return best if best is not None else fallback
 
 
 def _copy_latest_scan_frame():
@@ -2693,56 +2759,35 @@ def _enhance_document_frame(frame):
 
 
 def _scan_profile_from_payload(payload: dict | None = None) -> dict:
-    """Per-scan size and orientation honoring portrait rotation and dashboard guide."""
+    """Per-scan size from dashboard paper guide — landscape output only."""
     payload = payload or {}
-    requested = str(payload.get("scanOrientation") or "").strip().lower()
-    portrait = (
-        _rotation_is_portrait()
-        or PREVIEW_HEIGHT > PREVIEW_WIDTH
-        or SCAN_ORIENTATION == "portrait"
-        or requested == "portrait"
-    )
     if CAPTURE_MATCH_PREVIEW or CAPTURE_INSTANT:
         width, height = PREVIEW_WIDTH, PREVIEW_HEIGHT
     else:
         width = int(payload.get("scanWidth") or SCAN_WIDTH)
         height = int(payload.get("scanHeight") or SCAN_HEIGHT)
-    if portrait and width > height:
-        width, height = height, width
-    elif not portrait and height > width:
+    if height > width:
         width, height = height, width
     capture_frame_count = max(
         1,
         min(12, int(payload.get("captureFrameCount") or SCAN_BURST_FRAMES)),
     )
     return {
-        "portrait": portrait,
+        "portrait": False,
         "width": max(320, width),
         "height": max(320, height),
-        "orientation": "portrait" if portrait else "landscape",
+        "orientation": "landscape",
         "paperGuideId": str(payload.get("paperGuideId") or "").strip(),
         "captureFrameCount": capture_frame_count,
     }
 
 
 def _scan_output_dims(profile: dict | None = None) -> tuple[int, int]:
+    if CAPTURE_MATCH_PREVIEW or CAPTURE_INSTANT:
+        return PREVIEW_WIDTH, PREVIEW_HEIGHT
     if profile is not None:
         return int(profile["width"]), int(profile["height"])
-    if CAPTURE_MATCH_PREVIEW or CAPTURE_INSTANT:
-        if _rotation_is_portrait() and PREVIEW_WIDTH > PREVIEW_HEIGHT:
-            return PREVIEW_HEIGHT, PREVIEW_WIDTH
-        return PREVIEW_WIDTH, PREVIEW_HEIGHT
     return SCAN_WIDTH, SCAN_HEIGHT
-
-
-def _camera_dims_for_scan(profile: dict | None = None) -> tuple[int, int]:
-    """Prefer native stream size; upscale to scan output in _finalize_scan_frame."""
-    out_w, out_h = _scan_output_dims(profile)
-    if active_capture_width > 0 and active_capture_height > 0:
-        if active_capture_width >= out_w and active_capture_height >= out_h:
-            return out_w, out_h
-        return active_capture_width, active_capture_height
-    return out_w, out_h
 
 
 def configure_capture_for_scan(cap, width: int, height: int):
@@ -3053,12 +3098,16 @@ def _run_scan_command(cmd_id: str, payload: dict | None = None):
             )
             return
         update_command_status(cmd_id, "Executing")
-        upload_scan(snap, cmd_id, str(payload.get("documentId") or "").strip())
-        update_command_status(cmd_id, "Executed")
+        result = upload_scan(snap, cmd_id, str(payload.get("documentId") or "").strip())
+        if not (isinstance(result, dict) and result.get("documentId")):
+            update_command_status(cmd_id, "Executed")
         print(f"[PiWS] Scan {cmd_id} uploaded — motors NOT started (wait for Confirm & Register)")
     except Exception as err:
         print(f"[PiWS] Scan {cmd_id} failed: {err}")
-        update_command_status(cmd_id, "Failed", str(err))
+        try:
+            update_command_status(cmd_id, "Failed", str(err))
+        except Exception as report_err:
+            print(f"[PiWS] Scan {cmd_id}: could not report failure ({report_err})")
 
 
 def _run_sort_command(cmd_id: str, payload: dict | None = None):
@@ -3082,7 +3131,10 @@ def _run_sort_command(cmd_id: str, payload: dict | None = None):
         print(f"[PiWS] SORT {cmd_id} done (layer {sort_layer})")
     except Exception as err:
         print(f"[PiWS] SORT {cmd_id} failed: {err}")
-        update_command_status(cmd_id, "Failed", str(err))
+        try:
+            update_command_status(cmd_id, "Failed", str(err))
+        except Exception as report_err:
+            print(f"[PiWS] SORT {cmd_id}: could not report failure ({report_err})")
 
 
 def _run_motor_test_command(cmd_id: str, payload: dict | None = None):
@@ -3097,7 +3149,10 @@ def _run_motor_test_command(cmd_id: str, payload: dict | None = None):
                 "Mechanism disabled — set DIGIPATH_MECH_ENABLED=1",
             )
             return
-        update_command_status(cmd_id, "Executing")
+        try:
+            update_command_status(cmd_id, "Executing")
+        except Exception as err:
+            print(f"[PiWS] MOTOR_TEST {cmd_id}: could not report Executing ({err}) — running test anyway")
         ok = mech.startup_self_test()
         _send_presence_now("motor_test")
         if ok:
@@ -3323,7 +3378,7 @@ def ws_frame_sender_worker():
             started = time.perf_counter()
             with _ws_inflight_lock:
                 _ws_inflight.append(time.monotonic())
-            realtime_ws.send(jpeg, opcode=websocket.ABNF.OPCODE_BINARY)
+            _ws_send(realtime_ws, jpeg, opcode=websocket.ABNF.OPCODE_BINARY)
             send_ms = (time.perf_counter() - started) * 1000.0
             _stream_stats["sendMs"] += send_ms
             _stream_stats["sent"] += 1
@@ -3411,80 +3466,23 @@ def preview_encode_send_worker():
             _preview_encode_lock.release()
 
 
-def ws_sender_worker():
-    """Text-only outbound (presence, commands)."""
-    while not stop_event.is_set():
-        try:
-            kind, payload = ws_outbound.get(timeout=0.5)
-        except queue.Empty:
-            continue
-        if kind != "text":
-            continue
-        ws = realtime_ws
-        if not ws_connected or not ws_authenticated or not ws:
-            continue
-        try:
-            ws.send(payload)
-        except Exception as err:
-            print(f"[PiWS] WS outbound failed (text): {err}")
-            if _is_ws_closed_error(err):
-                if _scan_upload_busy.is_set() or _scan_in_progress.is_set():
-                    continue
-                _force_ws_reconnect_debounced(f"outbound text: {err}")
-
-
-def send_ws_signal(payload: dict):
-    """Legacy alias — queue JSON control message."""
-    queue_ws_text(json.dumps(payload), drop_if_full=False)
-
-
-def queue_ws_text(payload: str, drop_if_full: bool = False):
-    item = ("text", payload)
-    if drop_if_full:
-        try:
-            ws_outbound.put_nowait(item)
-        except queue.Full:
-            pass
-        return
-    while not stop_event.is_set():
-        try:
-            ws_outbound.put(item, timeout=0.2)
-            return
-        except queue.Full:
-            try:
-                dropped_kind, _ = ws_outbound.get_nowait()
-                if dropped_kind == "frame":
-                    continue
-                ws_outbound.put_nowait(item)
-                return
-            except queue.Empty:
-                pass
-
-
-def send_ws_json(payload) -> bool:
-    if not ws_connected or not ws_authenticated:
-        return False
-    queue_ws_text(json.dumps(payload), drop_if_full=False)
-    return True
-
-
 def send_ws_presence(event_type: str) -> bool:
     message_type = "heartbeat" if event_type == "device_heartbeat" else event_type
-    payload = json.dumps({"type": message_type, "payload": device_payload(event_type)})
     ws = realtime_ws
-    if ws_connected and ws_authenticated and ws is not None:
-        try:
-            ws.send(payload)
-            _touch_ws_activity()
-            return True
-        except Exception as err:
-            if _is_ws_closed_error(err):
-                # Prefer HTTP keepalive over tearing the socket mid-upload/blip.
-                if _scan_upload_busy.is_set() or _scan_in_progress.is_set():
-                    return False
-                _force_ws_reconnect_debounced(f"presence send: {err}")
-            return False
-    return send_ws_json({"type": message_type, "payload": device_payload(event_type)})
+    if not (ws_connected and ws_authenticated and ws is not None):
+        return False
+    payload = json.dumps({"type": message_type, "payload": device_payload(event_type)})
+    try:
+        _ws_send(ws, payload)
+        _touch_ws_activity()
+        return True
+    except Exception as err:
+        if _is_ws_closed_error(err):
+            # Prefer HTTP keepalive over tearing the socket mid-upload/blip.
+            if _scan_upload_busy.is_set() or _scan_in_progress.is_set():
+                return False
+            _force_ws_reconnect_debounced(f"presence send: {err}")
+        return False
 
 
 def _touch_ws_activity():
@@ -3562,18 +3560,6 @@ def _force_ws_reconnect_debounced(reason: str):
     if now - _last_force_reconnect_at < WS_RECONNECT_DEBOUNCE_SECS:
         return
     _force_ws_reconnect(reason)
-
-
-def extract_text_with_groq(image_bytes: bytes) -> tuple[str, str]:
-    """Legacy shim — returns (title, fullText)."""
-    ai = ai_extract_document(image_bytes)
-    if not ai:
-        return "Scanned Document", ""
-    title = str(ai.get("title") or "").strip() or "Scanned Document"
-    summary = str(ai.get("summary") or "").strip()
-    full = str(ai.get("fullText") or "").strip()
-    combined = f"SUMMARY: {summary}\n\n{full}".strip() if summary else full
-    return title[:120], combined
 
 
 AI_EXTRACT_PROMPT = (
@@ -3670,20 +3656,18 @@ def _prepare_vision_jpeg(image_bytes: bytes) -> bytes:
     """HQ upload stays full-res; Groq vision gets a size-safe copy when needed."""
     if not image_bytes:
         return image_bytes
-    if len(image_bytes) <= AI_VISION_MAX_BYTES:
-        try:
-            probe = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
-            if probe is not None and max(probe.shape[:2]) <= AI_VISION_MAX_EDGE:
-                return image_bytes
-        except Exception:
-            return image_bytes
-
-    frame = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+    try:
+        frame = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+    except Exception:
+        return image_bytes
     if frame is None:
         return image_bytes
 
     height, width = frame.shape[:2]
     max_edge = max(height, width)
+    if len(image_bytes) <= AI_VISION_MAX_BYTES and max_edge <= AI_VISION_MAX_EDGE:
+        return image_bytes
+
     if max_edge > AI_VISION_MAX_EDGE:
         scale = AI_VISION_MAX_EDGE / max_edge
         frame = cv2.resize(
@@ -3804,12 +3788,16 @@ def _do_ai_enrich(document_id: str, command_id: str, image_bytes: bytes) -> bool
     }
     if not payload.get("extractedTitle") and not payload.get("scannedText"):
         return False
-    response = requests.put(
-        f"{BACKEND_BASE_URL}/devices/scans/{document_id}",
-        json=payload,
-        headers=DEVICE_HEADERS,
-        timeout=30,
-    )
+    try:
+        response = requests.put(
+            f"{BACKEND_BASE_URL}/devices/scans/{document_id}",
+            json=payload,
+            headers=DEVICE_HEADERS,
+            timeout=30,
+        )
+    except Exception as err:
+        print(f"[PiWS] AI enrich request failed for {document_id}: {err}")
+        return False
     if response.status_code == 200:
         print(f"[PiWS] AI enrich applied to {document_id}")
         return True
@@ -4006,7 +3994,13 @@ def handle_command_message(message: str):
         ).start()
         return
 
-    update_command_status(cmd_id, "Failed", f"Unsupported command: {cmd_name}")
+    def _report_unsupported():
+        try:
+            update_command_status(cmd_id, "Failed", f"Unsupported command: {cmd_name}")
+        except Exception as err:
+            print(f"[PiWS] Command {cmd_id}: could not report unsupported ({err})")
+
+    threading.Thread(target=_report_unsupported, daemon=True).start()
 
 
 def _store_camera_frames(frame, preview):
@@ -4430,7 +4424,7 @@ def on_realtime_open(ws):
     ws_authenticated = False
     realtime_ws = ws
     _touch_ws_activity()
-    ws.send(json.dumps({"type": "auth", "deviceId": DEVICE_ID, "apiKey": DEVICE_API_KEY}))
+    _ws_send(ws, json.dumps({"type": "auth", "deviceId": DEVICE_ID, "apiKey": DEVICE_API_KEY}))
     print(f"[PiWS] WebSocket connected to {ws_url()} — waiting for auth:ok")
     print(f"[PiWS] Device {DEVICE_ID}, apiKey={_mask_secret(DEVICE_API_KEY)}")
     print(
@@ -4577,7 +4571,6 @@ def run():
     threading.Thread(target=stream_producer_worker, daemon=True).start()
     threading.Thread(target=preview_encode_send_worker, daemon=True).start()
     threading.Thread(target=ws_frame_sender_worker, daemon=True).start()
-    threading.Thread(target=ws_sender_worker, daemon=True).start()
     threading.Thread(target=ws_health_watchdog, daemon=True).start()
     threading.Thread(target=heartbeat_worker, daemon=True).start()
     threading.Thread(target=camera_light_probe_worker, daemon=True, name="camera-light-probe").start()

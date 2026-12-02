@@ -127,15 +127,9 @@ AUTO_CROP_REQUIRE_BRIGHT = os.environ.get("DIGIPATH_AUTO_CROP_REQUIRE_BRIGHT", "
 # Soft preference — hard-reject only when paper is darker than background.
 AUTO_CROP_MIN_CONTRAST = max(0.0, float(os.environ.get("DIGIPATH_AUTO_CROP_MIN_CONTRAST", "8")))
 AUTO_CROP_MIN_SCORE = max(0.0, float(os.environ.get("DIGIPATH_AUTO_CROP_MIN_SCORE", "2.2")))
-# HSV gates (0-255): white paper is low-saturation & bright; colored paper uses bed contrast when enabled.
+# HSV gates (0-255): paper must be low-saturation (white/gray) and reasonably bright.
 AUTO_CROP_MAX_SATURATION = max(10.0, min(255.0, float(os.environ.get("DIGIPATH_AUTO_CROP_MAX_SATURATION", "70"))))
 AUTO_CROP_MIN_PAPER_VALUE = max(0.0, min(255.0, float(os.environ.get("DIGIPATH_AUTO_CROP_MIN_PAPER_VALUE", "160"))))
-AUTO_CROP_COLORED = os.environ.get("DIGIPATH_AUTO_CROP_COLORED", "1").strip().lower() not in (
-    "0",
-    "false",
-    "no",
-    "off",
-)
 AUTO_CROP_SIZE_LOCK = os.environ.get("DIGIPATH_AUTO_CROP_SIZE_LOCK", "1").strip().lower() not in (
     "0",
     "false",
@@ -416,12 +410,8 @@ def _preview_rotation_enabled() -> bool:
     return PREVIEW_ROTATE not in ("none", "0", "off", "false", "no", "native")
 
 
-def _rotation_is_portrait() -> bool:
-    return PREVIEW_ROTATE in ("cw", "clockwise", "90", "ccw", "counterclockwise", "counter-clockwise", "270")
-
-
 def _apply_preview_rotation(frame):
-    """Rotate raw camera frame to match physical mount — never mirrors text."""
+    """Resize-only preview — never auto-rotate (WYSIWYG with scan output)."""
     if frame is None:
         return None
     if not _preview_rotation_enabled():
@@ -430,8 +420,6 @@ def _apply_preview_rotation(frame):
         return cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
     if PREVIEW_ROTATE in ("ccw", "counterclockwise", "counter-clockwise", "270"):
         return cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
-    if PREVIEW_ROTATE in ("180", "flip"):
-        return cv2.rotate(frame, cv2.ROTATE_180)
     return frame
 
 
@@ -965,8 +953,8 @@ def _quad_from_contour(contour, image_area: float):
     }
 
 
-def _paper_brightness_score(gray_small, quad, hsv_small=None) -> float:
-    """Score white and colored paper interiors against the surrounding scanner bed."""
+def _paper_brightness_score(gray_small, quad) -> float:
+    """Prefer bright paper interiors vs darker desk/room background."""
     mask = np.zeros(gray_small.shape, dtype=np.uint8)
     cv2.fillConvexPoly(mask, np.round(quad).astype(np.int32), 255)
     inside = gray_small[mask > 0]
@@ -980,26 +968,21 @@ def _paper_brightness_score(gray_small, quad, hsv_small=None) -> float:
         return 0.0
     mean_out = float(np.mean(outside))
     contrast = mean_in - mean_out
-    sat_contrast = 0.0
-    if AUTO_CROP_COLORED and hsv_small is not None:
-        sat_in = float(np.mean(hsv_small[mask > 0, 1]))
-        sat_out = float(np.mean(hsv_small[mask == 0, 1]))
-        sat_contrast = sat_in - sat_out
-    # Reject dark non-paper unless it has distinct color separation from the neutral bed.
-    if contrast < -8.0 and sat_contrast < 18.0:
+    # Hard reject only if the region is darker than its surroundings (not paper).
+    if contrast < -8.0:
         return 0.0
-    if AUTO_CROP_REQUIRE_BRIGHT and mean_in < AUTO_CROP_MIN_BRIGHTNESS and contrast < AUTO_CROP_MIN_CONTRAST and sat_contrast < 18.0:
+    if AUTO_CROP_REQUIRE_BRIGHT and mean_in < AUTO_CROP_MIN_BRIGHTNESS and contrast < AUTO_CROP_MIN_CONTRAST:
         return 0.0
-    score = mean_in + max(0.0, contrast) * 1.4 + max(0.0, sat_contrast) * 1.1
-    if mean_in < AUTO_CROP_MIN_BRIGHTNESS and sat_contrast < 18.0:
+    score = mean_in + max(0.0, contrast) * 1.4
+    if mean_in < AUTO_CROP_MIN_BRIGHTNESS:
         score *= 0.72
-    if contrast < AUTO_CROP_MIN_CONTRAST and sat_contrast < 18.0:
+    if contrast < AUTO_CROP_MIN_CONTRAST:
         score *= 0.78
     return max(1.0, score)
 
 
 def _paper_color_ok(hsv_small, quad) -> bool:
-    """Accept white paper (low saturation, bright) and uniform colored paper contrasting with the bed."""
+    """Paper is bright and nearly colorless; wood, boards and desks are not."""
     if hsv_small is None:
         return True
     mask = np.zeros(hsv_small.shape[:2], dtype=np.uint8)
@@ -1009,16 +992,7 @@ def _paper_color_ok(hsv_small, quad) -> bool:
         return False
     mean_sat = float(np.mean(inside[:, 1]))
     mean_val = float(np.mean(inside[:, 2]))
-    if mean_sat <= AUTO_CROP_MAX_SATURATION and mean_val >= AUTO_CROP_MIN_PAPER_VALUE:
-        return True
-    if not AUTO_CROP_COLORED:
-        return False
-    outside = hsv_small[mask == 0]
-    if outside.size < 80 or mean_val < 75.0 or mean_sat < 28.0:
-        return False
-    mean_sat_out = float(np.mean(outside[:, 1]))
-    std_sat = float(np.std(inside[:, 1]))
-    return (mean_sat - mean_sat_out) >= 18.0 and std_sat <= 65.0
+    return mean_sat <= AUTO_CROP_MAX_SATURATION and mean_val >= AUTO_CROP_MIN_PAPER_VALUE
 
 
 def _paper_center_score(quad, width: int, height: int) -> float:
@@ -1028,8 +1002,8 @@ def _paper_center_score(quad, width: int, height: int) -> float:
     return max(0.0, 1.0 - (dx + dy) * 1.6)
 
 
-def _collect_edge_maps(gray, hsv=None):
-    """Fewer maps = much lower CPU on Pi; add one saturation edge map for colored paper."""
+def _collect_edge_maps(gray):
+    """Fewer maps = much lower CPU on Pi (was 7 maps/frame → laggy feed)."""
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
     kernel = np.ones((5, 5), dtype=np.uint8)
     maps = []
@@ -1046,11 +1020,6 @@ def _collect_edge_maps(gray, hsv=None):
     bright = cv2.morphologyEx(bright, cv2.MORPH_CLOSE, kernel, iterations=2)
     bright = cv2.morphologyEx(bright, cv2.MORPH_OPEN, kernel, iterations=1)
     maps.append(bright)
-    if AUTO_CROP_COLORED and hsv is not None:
-        sat_blur = cv2.GaussianBlur(hsv[:, :, 1], (5, 5), 0)
-        sat_edges = cv2.Canny(sat_blur, 30, 100)
-        sat_edges = cv2.morphologyEx(sat_edges, cv2.MORPH_CLOSE, kernel, iterations=2)
-        maps.append(sat_edges)
     return maps
 
 
@@ -1086,7 +1055,7 @@ def _detect_paper_quad_simple(gray, image_area: float, scale: float, hsv=None):
             )
             if not aspect_ok:
                 continue
-            if _paper_brightness_score(gray, ordered, hsv) <= 0:
+            if _paper_brightness_score(gray, ordered) <= 0:
                 continue
             if not _paper_color_ok(hsv, ordered):
                 continue
@@ -1137,7 +1106,7 @@ def _detect_paper_quad(frame):
     best_score = -1.0
     seen = set()
 
-    for edge_map in _collect_edge_maps(gray, hsv):
+    for edge_map in _collect_edge_maps(gray):
         contours, _ = cv2.findContours(edge_map, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
         contours = sorted(contours, key=cv2.contourArea, reverse=True)[:40]
         for contour in contours:
@@ -1148,7 +1117,7 @@ def _detect_paper_quad(frame):
             if key in seen:
                 continue
             seen.add(key)
-            brightness = _paper_brightness_score(gray, candidate["quad"], hsv)
+            brightness = _paper_brightness_score(gray, candidate["quad"])
             if brightness <= 0:
                 continue
             if not _paper_color_ok(hsv, candidate["quad"]):
@@ -1172,7 +1141,7 @@ def _detect_paper_quad(frame):
             return None
         # Re-check brightness on full-res-ish gray for the simple path too
         simple_small = (simple * scale).astype(np.float32) if scale < 1 else simple
-        if _paper_brightness_score(gray, simple_small, hsv) <= 0:
+        if _paper_brightness_score(gray, simple_small) <= 0:
             return None
         return _refine_paper_corners(frame, simple)
 
@@ -1349,15 +1318,10 @@ def _crop_paper(frame, *, exact: bool = False):
         target_width = _even_dim((1.0 - size_alpha) * prev_w + size_alpha * detected_width)
         target_height = _even_dim((1.0 - size_alpha) * prev_h + size_alpha * detected_height)
     _last_paper_output_size = (target_width, target_height)
-    max_preview_w, max_preview_h = (
-        (min(PREVIEW_WIDTH, PREVIEW_HEIGHT), max(PREVIEW_WIDTH, PREVIEW_HEIGHT))
-        if target_height > target_width
-        else (max(PREVIEW_WIDTH, PREVIEW_HEIGHT), min(PREVIEW_WIDTH, PREVIEW_HEIGHT))
-    )
     preview_scale = min(
         1.0,
-        max_preview_w / target_width,
-        max_preview_h / target_height,
+        PREVIEW_WIDTH / target_width,
+        PREVIEW_HEIGHT / target_height,
     )
     preview_size = (
         _even_dim(round(target_width * preview_scale)),
@@ -1397,20 +1361,15 @@ def _draw_paper_overlay(frame, quad):
 
 
 def _fit_to_preview(frame, *, letterbox: bool = False):
-    """Resize preview to PREVIEW_WIDTH x PREVIEW_HEIGHT while preserving portrait/landscape orientation."""
+    """Always emit PREVIEW_WIDTH x PREVIEW_HEIGHT. Default fills the canvas (no black bars)."""
     if frame is None or getattr(frame, "size", 0) == 0:
         return frame
     height, width = frame.shape[:2]
-    target_w, target_h = (
-        (min(PREVIEW_WIDTH, PREVIEW_HEIGHT), max(PREVIEW_WIDTH, PREVIEW_HEIGHT))
-        if height > width
-        else (max(PREVIEW_WIDTH, PREVIEW_HEIGHT), min(PREVIEW_WIDTH, PREVIEW_HEIGHT))
-    )
-    if width == target_w and height == target_h:
+    if width == PREVIEW_WIDTH and height == PREVIEW_HEIGHT:
         return frame
     # letterbox kept only for rare callers — live crop/full preview always fill.
     if letterbox:
-        scale = min(float(target_w) / float(max(1, width)), float(target_h) / float(max(1, height)))
+        scale = min(float(PREVIEW_WIDTH) / float(max(1, width)), float(PREVIEW_HEIGHT) / float(max(1, height)))
         new_w = _even_dim(max(2, int(width * scale)))
         new_h = _even_dim(max(2, int(height * scale)))
         resized = cv2.resize(
@@ -1418,15 +1377,15 @@ def _fit_to_preview(frame, *, letterbox: bool = False):
             (new_w, new_h),
             interpolation=cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR,
         )
-        canvas = np.zeros((target_h, target_w, 3), dtype=frame.dtype)
-        x0 = max(0, (target_w - new_w) // 2)
-        y0 = max(0, (target_h - new_h) // 2)
+        canvas = np.zeros((PREVIEW_HEIGHT, PREVIEW_WIDTH, 3), dtype=frame.dtype)
+        x0 = max(0, (PREVIEW_WIDTH - new_w) // 2)
+        y0 = max(0, (PREVIEW_HEIGHT - new_h) // 2)
         canvas[y0 : y0 + new_h, x0 : x0 + new_w] = resized
         return canvas
-    downscale = width > target_w or height > target_h
+    downscale = width > PREVIEW_WIDTH or height > PREVIEW_HEIGHT
     return cv2.resize(
         frame,
-        (target_w, target_h),
+        (PREVIEW_WIDTH, PREVIEW_HEIGHT),
         interpolation=cv2.INTER_AREA if downscale else cv2.INTER_LINEAR,
     )
 
@@ -2693,45 +2652,34 @@ def _enhance_document_frame(frame):
 
 
 def _scan_profile_from_payload(payload: dict | None = None) -> dict:
-    """Per-scan size and orientation honoring portrait rotation and dashboard guide."""
+    """Per-scan size from dashboard paper guide — landscape output only."""
     payload = payload or {}
-    requested = str(payload.get("scanOrientation") or "").strip().lower()
-    portrait = (
-        _rotation_is_portrait()
-        or PREVIEW_HEIGHT > PREVIEW_WIDTH
-        or SCAN_ORIENTATION == "portrait"
-        or requested == "portrait"
-    )
     if CAPTURE_MATCH_PREVIEW or CAPTURE_INSTANT:
         width, height = PREVIEW_WIDTH, PREVIEW_HEIGHT
     else:
         width = int(payload.get("scanWidth") or SCAN_WIDTH)
         height = int(payload.get("scanHeight") or SCAN_HEIGHT)
-    if portrait and width > height:
-        width, height = height, width
-    elif not portrait and height > width:
+    if height > width:
         width, height = height, width
     capture_frame_count = max(
         1,
         min(12, int(payload.get("captureFrameCount") or SCAN_BURST_FRAMES)),
     )
     return {
-        "portrait": portrait,
+        "portrait": False,
         "width": max(320, width),
         "height": max(320, height),
-        "orientation": "portrait" if portrait else "landscape",
+        "orientation": "landscape",
         "paperGuideId": str(payload.get("paperGuideId") or "").strip(),
         "captureFrameCount": capture_frame_count,
     }
 
 
 def _scan_output_dims(profile: dict | None = None) -> tuple[int, int]:
+    if CAPTURE_MATCH_PREVIEW or CAPTURE_INSTANT:
+        return PREVIEW_WIDTH, PREVIEW_HEIGHT
     if profile is not None:
         return int(profile["width"]), int(profile["height"])
-    if CAPTURE_MATCH_PREVIEW or CAPTURE_INSTANT:
-        if _rotation_is_portrait() and PREVIEW_WIDTH > PREVIEW_HEIGHT:
-            return PREVIEW_HEIGHT, PREVIEW_WIDTH
-        return PREVIEW_WIDTH, PREVIEW_HEIGHT
     return SCAN_WIDTH, SCAN_HEIGHT
 
 
