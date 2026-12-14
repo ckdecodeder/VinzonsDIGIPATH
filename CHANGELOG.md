@@ -37,6 +37,83 @@ Copy this template into the dated entries section. Fill in only verified informa
 - **Outstanding / next action:** What remains and the next step
 ```
 
+## [2026-12-15] — Lock persistent DevTunnel ID (`kind-hill-j7p7bp9.asse`) in `DigiPath Classic Switch`
+
+- **Type / state:** CONFIG / LOCAL on `main` based on `77fe820` (uncommitted local checkout).
+- **Author / time:** Antigravity; 2026-12-15 02:48 Asia/Manila
+- **Request / reason:** User requested locking the persistent DevTunnel ID (`kind-hill-j7p7bp9.asse` → `https://skbvnrk0-5000.asse.devtunnels.ms`) as the default in `DigiPath Classic Switch` so port 5000 keeps the exact same public URL across restarts for ₱0.
+- **Branch / revision:** `main` based on `77fe820`.
+- **Changes / files:** `desktop/default-config.json` (`defaultTunnelId: "kind-hill-j7p7bp9.asse"`), `desktop/server-manager.js` (falls back to `defaultTunnelId` when saved ID is blank), `desktop/test/server-manager.test.js` (added unit check), and rebuilt `desktop/dist/win-unpacked/DigiPath Classic Switch.exe`.
+- **Data / configuration impact:** None (local desktop switch config only; legacy backend/DB/Pi untouched).
+- **Backup / recovery evidence:** Local checkout only.
+- **Validation:** `npm --prefix desktop test`: **5/5 passed** (`119ms`); `npm --prefix desktop run build:win`: **passed** (`21s`), updated `desktop/dist/win-unpacked/DigiPath Classic Switch.exe`.
+- **Publication / deployment:** Local checkout only; no commit, push, or deployment.
+- **Rollback:** Clear `defaultTunnelId` in `desktop/default-config.json` and rebuild.
+- **Outstanding / next action:** Launch `DigiPath Classic Switch.exe` (confirm `kind-hill-j7p7bp9.asse` appears and opens `https://skbvnrk0-5000.asse.devtunnels.ms`), then set Vercel `VITE_API_BASE_URL` to `https://skbvnrk0-5000.asse.devtunnels.ms/api` and Redeploy once.
+
+## [2026-12-15] — Add Windows desktop Server Switch (`DigiPath Classic Switch`) with automatic public port-5000 forwarding
+
+- **Type / state:** FEATURE / LOCAL on `main` based on `77fe820` (uncommitted local checkout).
+- **Author / time:** Antigravity; 2026-12-15 02:14 Asia/Manila
+- **Request / reason:** User requested a Windows desktop Server Switch executable (modeled on `Re-DigiPath/desktop`, with a distinct app/exe name so it never collides with `Vinzons DigiPath Server.exe`) that starts the legacy `VinzonsDIGIPATH` backend on port 5000 and automatically forwards port 5000 publicly without manually opening VS Code.
+- **Branch / revision:** `main` based on `77fe820`.
+- **Changes / files:**
+  - `.gitignore`: ignored `desktop/node_modules/` and `desktop/dist/`.
+  - `desktop/package.json`, `desktop/default-config.json`, `desktop/create-shortcut.ps1`, `desktop/assets/seal-of-vinzons.png`: distinct Electron identity (`name: vinzons-digipath-classic-switch`, `appId: ph.gov.vinzons.digipath.classic-switch`, `productName: DigiPath Classic Switch`, exe `desktop/dist/win-unpacked/DigiPath Classic Switch.exe`).
+  - `desktop/server-manager.js`: starts/stops `backend/server.js` (port 5000), polls `/api/status` health, automatically forwards port 5000 publicly via `devtunnel host [<id>] -p 5000 --allow-anonymous` (with 1-click DevTunnel sign-in helper if unauthenticated) or `cloudflared tunnel --url http://127.0.0.1:5000`, parses live public HTTPS URLs, supports optional local dashboard (`:5173`), and kills all child process trees cleanly on OFF/Quit.
+  - `desktop/main.js`, `desktop/preload.js`, `desktop/renderer/{index.html,styles.css,app.js}`: civic switch UI with big ON/OFF power button, Public Port 5000 controls, live DB/Tunnel/Uptime chips, Copy URL & Open App buttons, collapsible terminal monitor, and system tray minimize-on-close.
+  - `desktop/test/server-manager.test.js`: 4 automated unit tests for directory validation, `--allow-anonymous` DevTunnel args, Cloudflare args, and live URL parsing.
+- **Data / configuration impact:** None (reads `network.env` / `backend/.env` read-only; no database, backend, dashboard, or Pi files modified).
+- **Backup / recovery evidence:** Additive `desktop/` directory only; legacy backend/dashboard/Pi untouched.
+- **Validation:**
+  - `npm --prefix desktop test`: **4/4 passed** (`344ms`).
+  - `node --check` on `desktop/main.js`, `desktop/preload.js`, `desktop/server-manager.js`, `desktop/renderer/app.js`: **passed**.
+  - `npm --prefix desktop run build:win`: **passed** (`21s`), produced `desktop/dist/win-unpacked/DigiPath Classic Switch.exe`.
+  - Not run: interactive GUI click-through and live `devtunnel user login` (CLI currently reports `Not logged in`).
+- **Publication / deployment:** Local checkout only; no commit, push, or deployment.
+- **Rollback:** Delete `desktop/` and revert the two `.gitignore` lines.
+- **Outstanding / next action:** Launch `desktop\dist\win-unpacked\DigiPath Classic Switch.exe` (or run `desktop\create-shortcut.ps1` to pin it on your Desktop); if using DevTunnel mode, click **Sign in to DevTunnel** once (or switch the dropdown to **Cloudflare Quick Tunnel** for zero-login public forwarding).
+
+## [2026-12-02] — Move Vinzons DigiPath v2 rebuild out of legacy repo to `D:\PROJECT\Re-DigiPath`
+
+- **Type / state:** GIT / LOCAL on `main` based on `77fe820`.
+- **Author / time:** Antigravity; 2026-12-02 22:27 Asia/Manila
+- **Request / reason:** User requested moving the v2 rebuild out of `D:\PROJECT\VinzonsDIGIPATH` into its own sibling folder under `D:\PROJECT` (`D:\PROJECT\Re-DigiPath`) for a separate GitHub repository while keeping the original repo completely intact.
+- **Branch / revision:** `main` based on `77fe820`.
+- **Changes / files:** Added standalone `.gitignore` and `README.md` to `app/`, moved `D:\PROJECT\VinzonsDIGIPATH\app` to `D:\PROJECT\Re-DigiPath`, and reverted the temporary `app/` ignore lines from `D:\PROJECT\VinzonsDIGIPATH\.gitignore`. Zero original legacy files were modified or deleted.
+- **Data / configuration impact:** None. Legacy database and `backend/uploads/scans/` untouched.
+- **Backup / recovery evidence:** Original repo clean except this changelog entry.
+- **Validation:** `Move-Item` to `D:\PROJECT\Re-DigiPath` succeeded (exit 0); `git -C D:\PROJECT\Re-DigiPath init -b main` initialized fresh repo; `git status --short` in `D:\PROJECT\VinzonsDIGIPATH` shows only `M CHANGELOG.md` (`.gitignore` restored, zero original files modified or deleted).
+- **Publication / deployment:** Local checkout only.
+- **Rollback:** Move `D:\PROJECT\Re-DigiPath` back to `D:\PROJECT\VinzonsDIGIPATH\app` if needed.
+- **Outstanding / next action:** User will create the new GitHub repo for `D:\PROJECT\Re-DigiPath` and open it as the active workspace for Slice 2 onward.
+
+## [2026-12-02] — Vinzons DigiPath v2 software-only rebuild: Slice 1 (Foundation, Schema, Auth/RBAC, Offices & Users)
+
+- **Type / state:** FEATURE / LOCAL on `main` based on `77fe820` (uncommitted local checkout).
+- **Author / time:** Antigravity; 2026-12-02 22:21 Asia/Manila
+- **Request / reason:** User approved Step 2 architecture and normalized 15-table PostgreSQL schema proposal to rebuild Vinzons DigiPath as a software-only LGU system in `app/` (removing all Raspberry Pi/hardware components, local-first ₱0 storage, hardened security, civic-grade UI, and Ponytail minimalism) while preserving legacy `backend/` and `dashboard/` untouched for Step 4 migration.
+- **Branch / revision:** `main` based on `77fe820`.
+- **Changes / files:**
+  - `.gitignore`: ignored `app/node_modules/`, `app/.next/`, `app/storage/`, and `app/.env*` (keeping `!app/.env.example`).
+  - `app/`: scaffolded unified Next.js 15 App Router + TypeScript + Tailwind CSS v4 standalone app with CSP/HSTS/X-Frame-Options/Referrer-Policy headers (`app/next.config.ts`) and copied `app/public/seal-of-vinzons.png`.
+  - `app/src/server/db/schema/` & `app/drizzle/0000_ordinary_beyonder.sql`: defined 15 normalized PostgreSQL tables, 13 SQL enums, 35 SQL foreign keys, 35 indexes (including partial unique indexes enforcing strictly 1 Mayor's Office, 1 active Mayor system-wide, and max 1 active Admin per office); added `app/scripts/migrate.ts` (with `documents.search_vector` GIN index + PostgreSQL trigger blocking `UPDATE`/`DELETE` on `audit_logs`) and `app/scripts/seed.ts`.
+  - `app/src/server/auth/`, `app/src/server/security/`, `app/src/server/services/audit.ts`, `app/src/lib/validation.ts`: implemented Argon2id password hashing, 12+ char password policy, first-party DB-backed `HttpOnly; SameSite=Lax` cookie sessions (30m idle / 12h max workday), PostgreSQL-backed rate limiting, 5-attempt / 15-min account lockout, Origin/CSRF verification, zero-dependency RFC 6238 offline TOTP MFA with AES-256-GCM encrypted secrets, and secret-redacting append-only audit logging.
+  - `app/src/app/api/`: implemented `/api/health`, `/api/auth/{login,logout,me,change-password,mfa}`, `/api/offices`, `/api/offices/[id]`, `/api/users`, `/api/users/[id]`, `/api/users/[id]/unlock`, and `/api/users/me/profile`.
+  - `app/src/app/` & `app/src/components/`: implemented civic design tokens (`globals.css`, light + dark themes), accessible UI primitives, responsive `WorkspaceShell`, `/login`, `/dashboard`, `/offices`, `/users`, and `/profile` (password rotation + QR TOTP MFA setup).
+  - `app/tests/security-and-rules.test.ts`: added 6 automated unit/security tests.
+- **Data / configuration impact:** Legacy database, `backend/`, `dashboard/`, and `backend/uploads/scans/` untouched. No live v2 `.env` or live DB writes executed yet (`app/.env.example` added).
+- **Backup / recovery evidence:** Legacy checkout and data untouched; all new work isolated under `app/`.
+- **Validation:**
+  - `npm --prefix app run db:generate`: **passed** (`drizzle/0000_ordinary_beyonder.sql` — 15 tables, 35 FKs, 35 indexes).
+  - `npm --prefix app run typecheck`: **passed** (`0` errors).
+  - `npm --prefix app test`: **6/6 passed** (`408ms`).
+  - `npm --prefix app run build`: **passed** (`18/18` routes compiled cleanly in `1.9s`).
+  - Not run: live PostgreSQL `db:migrate` / `db:seed` / live HTTP sign-in test (requires creating `app/.env` pointing to a new `vinzons_digipath_v2` database).
+- **Publication / deployment:** Local checkout only; no commit, push, or deployment.
+- **Rollback:** Remove `app/` directory and revert `.gitignore`.
+- **Outstanding / next action:** Ready for user review of Slice 1 (or configure `app/.env` for `vinzons_digipath_v2` to run `db:migrate` + `db:seed`), then proceed to Slice 2 (Document Types, Local Storage Adapter, and Software-Only Multi-Page Document Intake).
+
 ## [2026-12-02] — Polish portrait post-capture document preview layout and Rotate button
 
 - **Type / state:** FIX / LOCAL on `main` based on `bca7742` (uncommitted local checkout).

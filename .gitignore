@@ -1,6 +1,8 @@
 node_modules/
 backend/node_modules/
 dashboard/node_modules/
+desktop/node_modules/
+desktop/dist/
 
 # Local environment files contain machine-specific settings and credentials.
 *.env

@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; script-src 'self';"
+    />
+    <meta name="color-scheme" content="light dark" />
+    <title>DigiPath Classic Switch</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="dp-backdrop" aria-hidden="true">
+      <div class="dp-backdrop-grid"></div>
+      <div class="dp-backdrop-glow"></div>
+    </div>
+
+    <div class="app-shell">
+      <div class="civic-header-wrap">
+        <div class="civic-tri-bar" aria-hidden="true"></div>
+        <header class="civic-header">
+          <div class="brand-lockup">
+            <img
+              src="../assets/seal-of-vinzons.png"
+              alt="Seal of Vinzons"
+              class="brand-seal"
+              width="40"
+              height="40"
+            />
+            <div class="brand-text">
+              <h1>DigiPath Classic Switch</h1>
+              <p>VinzonsDIGIPATH — Port 5000 &amp; Public Forward</p>
+            </div>
+          </div>
+          <div class="header-actions">
+            <button
+              id="theme-toggle"
+              type="button"
+              class="icon-btn"
+              aria-label="Toggle light or dark theme"
+              title="Switch theme"
+            >
+              <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4"></circle>
+                <path d="M12 2v2"></path>
+                <path d="M12 20v2"></path>
+                <path d="m4.93 4.93 1.41 1.41"></path>
+                <path d="m17.66 17.66 1.41 1.41"></path>
+                <path d="M2 12h2"></path>
+                <path d="M20 12h2"></path>
+                <path d="m6.34 17.66-1.41 1.41"></path>
+                <path d="m19.07 4.93-1.41 1.41"></path>
+              </svg>
+              <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+              </svg>
+            </button>
+          </div>
+        </header>
+      </div>
+
+      <main class="main-stage">
+        <section class="control-card civic-card" aria-label="Backend and public port control">
+          <div class="control-label-row">
+            <span class="control-title">Legacy Backend (Port 5000)</span>
+            <span id="status-pill" class="status-pill" data-state="stopped">
+              <span id="status-pill-text">Offline</span>
+            </span>
+          </div>
+
+          <div class="power-stage">
+            <div class="power-button-frame" id="power-frame" data-state="stopped">
+              <span class="power-ring-pulse" aria-hidden="true"></span>
+              <span class="power-ring-spinner" aria-hidden="true"></span>
+              <button
+                id="power-btn"
+                type="button"
+                class="power-btn"
+                data-state="stopped"
+                aria-pressed="false"
+                aria-label="Turn DigiPath Classic Switch on"
+              >
+                <svg
+                  class="power-icon"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.35"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 2v10"></path>
+                  <path d="M18.4 6.6a9 9 0 1 1-12.77.04"></path>
+                </svg>
+                <span id="power-btn-label" class="power-btn-label">OFF</span>
+              </button>
+            </div>
+
+            <div class="status-meta">
+              <p id="status-headline" class="status-headline">Server is stopped</p>
+              <p id="status-subline" class="status-subline">Click ON to start backend and forward port 5000 publicly</p>
+            </div>
+
+            <!-- Port Forwarding & Startup Options -->
+            <div class="options-grid">
+              <label class="option-toggle">
+                <input id="opt-public-forward" type="checkbox" checked />
+                <span>Auto-forward port 5000 as Public</span>
+              </label>
+
+              <label class="option-toggle">
+                <input id="opt-local-dashboard" type="checkbox" />
+                <span>Also run local dashboard (:5173)</span>
+              </label>
+
+              <div class="option-row" id="tunnel-settings-row">
+                <label class="option-field">
+                  <span>Tunnel provider</span>
+                  <select id="opt-tunnel-mode">
+                    <option value="devtunnel">Microsoft DevTunnel (Public)</option>
+                    <option value="cloudflared">Cloudflare Quick Tunnel (No login)</option>
+                  </select>
+                </label>
+
+                <label class="option-field" id="tunnel-id-wrap">
+                  <span>DevTunnel ID (optional)</span>
+                  <input
+                    id="opt-tunnel-id"
+                    type="text"
+                    placeholder="Auto-create public port"
+                    spellcheck="false"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <!-- Tunnel Auth / Error Alert -->
+            <div id="tunnel-banner" class="warn-banner" role="alert" hidden>
+              <div class="warn-banner-copy">
+                <strong id="tunnel-banner-title">Public port forwarding needs attention</strong>
+                <span id="tunnel-banner-text"></span>
+              </div>
+              <div class="warn-banner-actions">
+                <button id="devtunnel-login-btn" type="button" class="small-btn small-btn-primary" hidden>
+                  Sign in to DevTunnel
+                </button>
+                <button id="retry-tunnel-btn" type="button" class="small-btn">Retry Tunnel</button>
+              </div>
+            </div>
+
+            <!-- Inline Backend Error Alert -->
+            <div id="error-banner" class="error-banner" role="alert" hidden>
+              <span id="error-banner-text"></span>
+            </div>
+
+            <!-- Live Status & URL Bar -->
+            <div id="live-bar" class="live-bar" hidden>
+              <div class="live-top-row">
+                <div class="health-chips">
+                  <span id="chip-db" class="health-chip" data-ok="unknown">Database</span>
+                  <span id="chip-tunnel" class="health-chip" data-ok="unknown">Port 5000: Local</span>
+                  <span id="chip-uptime" class="health-chip health-chip-mono">00:00:00</span>
+                </div>
+                <button id="open-system-btn" type="button" class="open-system-btn">Open App</button>
+              </div>
+
+              <div id="public-url-row" class="public-url-row" hidden>
+                <code id="public-url-text" class="public-url-code"></code>
+                <button id="copy-url-btn" type="button" class="small-btn">Copy URL</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Collapsible Terminal Monitor -->
+        <section class="terminal-card civic-card" id="terminal-card" data-open="true" aria-label="Terminal monitor">
+          <div class="terminal-header">
+            <button
+              id="terminal-toggle"
+              type="button"
+              class="terminal-toggle-btn"
+              aria-expanded="true"
+              aria-controls="terminal-body"
+            >
+              <svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6"></path>
+              </svg>
+              <span class="terminal-title">Terminal monitor</span>
+              <span id="terminal-count" class="terminal-count">0 lines</span>
+            </button>
+            <div class="terminal-actions">
+              <button id="copy-logs-btn" type="button" class="terminal-action-btn">Copy</button>
+              <button id="clear-logs-btn" type="button" class="terminal-action-btn">Clear</button>
+            </div>
+          </div>
+
+          <div id="terminal-body" class="terminal-body">
+            <div id="terminal-output" class="terminal-output" role="log" aria-live="polite" tabindex="0">
+              <div class="terminal-empty" id="terminal-empty">
+                Backend and public port-forwarding output will appear here once switched ON.
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer class="civic-footer">
+        <button id="folder-btn" type="button" class="footer-path-btn" title="Change VinzonsDIGIPATH project folder">
+          <span id="project-dir-label">D:\PROJECT\VinzonsDIGIPATH</span>
+        </button>
+        <span class="footer-hint">Closing while ON minimizes to tray</span>
+      </footer>
+    </div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,50 @@
+{
+  "name": "vinzons-digipath-classic-switch",
+  "version": "1.0.0",
+  "description": "DigiPath Classic Switch — Backend (Port 5000) & Automatic Public Port Forwarding Controller",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "build:win": "electron-builder --win dir",
+    "build:win:installer": "electron-builder --win nsis"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "ph.gov.vinzons.digipath.classic-switch",
+    "productName": "DigiPath Classic Switch",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "server-manager.js",
+      "default-config.json",
+      "renderer/**/*",
+      "assets/**/*"
+    ],
+    "win": {
+      "icon": "assets/seal-of-vinzons.png",
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}

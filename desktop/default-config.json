@@ -1,0 +1,11 @@
+{
+  "projectDir": "D:\\PROJECT\\VinzonsDIGIPATH",
+  "host": "127.0.0.1",
+  "port": 5000,
+  "dashboardPort": 5173,
+  "publicAppUrl": "https://vinzons-digipath.vercel.app",
+  "tunnelMode": "devtunnel",
+  "defaultTunnelId": "kind-hill-j7p7bp9.asse",
+  "autoForwardPublic": true,
+  "startDashboard": false
+}
